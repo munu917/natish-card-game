@@ -1,0 +1,6 @@
+{
+  "name": "Court Piece",
+  "description": "Online multiplayer Court Piece card game with private rooms, 4-player and 6-player tables, real-time Firestore sync, and luxury green-and-gold gameplay.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

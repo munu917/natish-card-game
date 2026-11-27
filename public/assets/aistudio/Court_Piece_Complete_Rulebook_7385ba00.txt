@@ -1,0 +1,335 @@
+COURT PIECE — COMPLETE RULEBOOK Version: Consolidated from the rules
+confirmed by the player Purpose: Game-development specification
+
+IMPORTANT DEVELOPMENT NOTE This document records the rules confirmed so
+far. Any item marked OPEN QUESTION is not settled and must be clarified
+before implementation. Do not invent a rule to fill a gap.
+
+============================================================ 1. GAME
+OVERVIEW ============================================================
+
+Court Piece is played by either 4 or 6 players, divided into two
+alternating teams. Play proceeds anticlockwise.
+
+The game uses bidding, a hidden trump suit (unless Naresh Court is
+selected), trick-taking, Joker rules, and separate normal-penalty and
+Court-penalty score counters.
+
+There are 8 cards per player and therefore 8 tricks in a hand.
+
+============================================================ 2. PLAYERS,
+TEAMS AND TURN ORDER
+============================================================
+
+4-player game: - P1 = Team A - P2 = Team B - P3 = Team A - P4 = Team B -
+Anticlockwise sequence: P1 -> P4 -> P3 -> P2 -> P1
+
+6-player game: - P1 = Team A - P2 = Team B - P3 = Team A - P4 = Team B -
+P5 = Team A - P6 = Team B - Anticlockwise sequence: P1 -> P6 -> P5 -> P4
+-> P3 -> P2 -> P1
+
+The dealer rotates anticlockwise after each hand. The player immediately
+anticlockwise from the dealer starts the normal auction. The dealer does
+not make the first bid.
+
+For a Naresh Court hand, the Joker holder must lead the first trick with
+the Joker.
+
+============================================================ 3. DECKS
+AND CARD RANKING
+============================================================
+
+4-player game: - Start with ranks A, K, Q, J, 10, 9, 8, 7 in each of the
+four suits. - Remove the 7 of Spades. - Add one Joker. - Total: 32 cards
+(31 standard cards plus one Joker).
+
+6-player game: - Start with ranks A, K, Q, J, 10, 9, 8, 7, 6, 5, 4, 3 in
+each of the four suits. - Remove the 3 of Spades. - Add one Joker. -
+Total: 48 cards (47 standard cards plus one Joker).
+
+Normal card rank, from highest to lowest: A, K, Q, J, 10, 9, 8, 7, 6, 5,
+4, 3, as applicable to the deck being used.
+
+The Joker is higher than every normal card.
+
+============================================================ 4. DEALING
+AND THE TWO BIDDING STAGES
+============================================================
+
+The dealing sequence is essential and must be implemented exactly:
+
+1.  The dealer distributes 5 cards to every player, anticlockwise.
+2.  All players receive and can view their first 5 cards.
+3.  The normal auction takes place after these first 5 cards have been
+    distributed.
+4.  The winning normal bidder selects a trump option.
+5.  The dealer distributes 3 additional cards to every player,
+    anticlockwise.
+6.  Each player now has 8 cards.
+7.  Only after all 8 cards have been distributed, the player holding the
+    Joker receives a private choice: “Naresh Court” or “Pass”.
+
+The Naresh Court choice is not a second normal auction. It occurs only
+after all 8 cards have been dealt.
+
+If the Joker holder chooses Naresh Court: - The normal auction result is
+cancelled. - The normal bid has no value for that hand. - Any selected
+normal trump is cancelled. - The Joker holder becomes the Naresh Court
+bidder. - The Joker holder must lead the first trick with the Joker. -
+There is no trump suit in Naresh Court.
+
+If the Joker holder chooses Pass: - The normal auction result remains
+valid. - The normal bidder and selected trump remain in effect.
+
+If every player passes in the normal auction: - The same dealer
+redeals. - No points are awarded or deducted for that redeal.
+
+Joker trump eligibility: - The Joker trump option may be selected in the
+normal auction’s trump-selection stage only if the normal winning bidder
+held the Joker among their first 5 cards. - Eligibility is determined
+from the first 5 cards, not from the full 8-card hand.
+
+============================================================ 5. NORMAL
+AUCTION ============================================================
+
+Available bids, from lowest to highest: - 5 - 6 - 7 - Court
+
+Court replaces an ordinary numerical bid of 8.
+
+Auction rules: - The opening bid can be any valid bid. - Each later bid
+must be higher than the current highest bid. - A player cannot make an
+equal bid. - A player may raise their own earlier bid when their turn
+comes around again. - A player who passes is out of that auction and
+cannot re-enter. - The auction continues until there is a winning
+bidder. - If everyone passes, the same dealer redeals without scoring.
+
+============================================================ 6. TRUMP
+SELECTION AND REVEAL
+============================================================
+
+Normal trump options: - Spades - Hearts - Diamonds - Clubs - Joker
+
+The winning normal bidder chooses the trump. The trump is hidden from
+the other players until the caller reveals it. The hidden trump has no
+power before it is revealed.
+
+Joker as trump: - Joker may be selected as trump only if the caller held
+the Joker in their initial 5 cards. - If Joker is trump, the Joker alone
+is trump. - No normal suit is trump. - The Joker beats every normal
+card.
+
+When the caller may reveal a hidden suit trump: - A suit has been led in
+the current trick. - It is the caller’s turn to play. - The caller
+cannot follow the led suit because they do not hold that suit. - The
+caller may then choose to reveal the trump. - The game must not reveal
+the trump automatically.
+
+Once revealed: - The trump applies immediately to the unfinished current
+trick. - It also applies to all later tricks.
+
+Special mandatory-play rule for the player revealing trump: - This rule
+applies only to the caller who reveals trump, and only during the
+current trick. - If the caller reveals trump because they cannot follow
+the led suit and holds one or more trump cards, the caller must play a
+trump card. - If the caller holds no trump cards, they may play another
+legal normal card. - The caller cannot play the Joker in that current
+trick under this special rule. - Other players are not forced to play
+trump merely because they cannot follow the led suit. - The special
+restriction ends after the current trick. The caller may play the Joker
+normally in a later trick, subject to the ordinary Joker rules.
+
+For Joker trump: - Joker is the only trump. - The Joker beats every
+normal card. - No normal suit is trump.
+
+============================================================ 7. PLAYING
+CARDS AND WINNING TRICKS
+============================================================
+
+Normal play: - Play proceeds anticlockwise. - In the first trick of a
+normal hand, the player immediately anticlockwise from the winning
+normal bidder leads. - The winner of each trick leads the next trick. -
+A player must follow the suit led if they hold at least one card of that
+suit. - If a player does not hold the led suit, they may play any
+otherwise legal card. - The highest card of the led suit wins unless a
+trump card or Joker wins under the applicable rules. - A revealed trump
+beats cards of non-trump suits according to the trump rules. - The Joker
+beats every normal card.
+
+Joker leading: - In a normal hand, the Joker cannot be led as the first
+card of a trick. - If a player attempts to lead with the Joker, show
+this message: “You cannot lead with Joker. Please select another
+card.” - There is no penalty or disqualification for this invalid
+attempt. The player must select another card.
+
+Naresh Court opening: - In Naresh Court, the Joker holder must lead the
+first trick with the Joker. This is a specific Naresh Court requirement
+and overrides the normal restriction against leading with the Joker.
+
+============================================================ 8. MID-HAND
+BIDDING ============================================================
+
+When every player has exactly 3 cards remaining: - The original normal
+bidder gets an opportunity to raise the bid or pass. - The bidder may
+raise only to a higher valid bid than their current bid. - The bidder
+may choose to pass. - If the bidder raises, the new higher bid becomes
+final. - If the bidder passes, the original bid remains final.
+
+At this point there are 3 tricks remaining.
+
+============================================================ 9. EARLY
+FAILURE ============================================================
+
+The game must check whether the bidding team can still mathematically
+achieve its final bid.
+
+If: - the bidding team’s tricks already won, plus - the number of tricks
+still available
+
+is less than the number of tricks required by the final bid, the hand
+ends immediately as a failed bid.
+
+Failure penalties: - Failed normal numerical bid (5, 6 or 7): add double
+the final bid as normal penalty points to the opposing team. - Failed
+Court bid: add 2 Court penalty points to the opposing team. - Failed
+Naresh Court: add 8 Court penalty points to the opposing team.
+
+If the hand ends early, scoring must happen only once. Do not apply the
+same failure penalty again at the normal end-of-hand scoring stage.
+
+============================================================ 10. JOKER
+FINAL-CARD DISQUALIFICATION
+============================================================
+
+In a normal hand: - If every player has exactly one card remaining, and
+it is the Joker holder’s turn to lead the final trick, and the Joker is
+that player’s only card, the hand is immediately disqualified. - No
+points are awarded to either team. - The bid is not counted as a failed
+bid. - The next hand starts with the next dealer anticlockwise.
+
+OPEN QUESTION: It has not yet been confirmed whether this final-card
+Joker disqualification rule also applies during Naresh Court. Do not
+assume either way. Ask the game owner before implementing this specific
+case.
+
+============================================================ 11. NORMAL
+PENALTY SCORING
+============================================================
+
+Normal penalties are separate from Court penalties.
+
+There are two normal-penalty counters, one for each team. The counters
+start at 0. Under the transfer system, normally only one team has a
+positive normal-penalty balance.
+
+Successful normal numerical bid: - Subtract the successful bid value
+from the opposing team’s existing normal penalty. - If the subtraction
+is greater than the opponent’s penalty, transfer the excess to the
+bidding team’s penalty.
+
+Failed normal numerical bid: - Add double the final bid to the opposing
+team’s normal penalty. - Transfer any normal penalty already held by the
+failing bidding team to the opposing team. - The failing team’s normal
+penalty becomes 0.
+
+Example: - Team B has 5 normal penalty points. - Team B bids 6 and
+fails. - Team A receives 12 additional points plus the 5 transferred
+from Team B. - Final result: Team A = 17, Team B = 0.
+
+Successful-bid example: - Team A bids 5 and succeeds: Team B = 5. - Team
+B then bids 6 and succeeds: subtract 6 from Team A’s 5. - The excess 1
+transfers to Team B. - Final result: Team A = 0, Team B = 1.
+
+Game-ending limit: - If either team reaches 52 or more normal penalty
+points, that team loses immediately.
+
+Court penalties do not count toward the 52-point normal-penalty limit.
+
+============================================================ 12. COURT
+PENALTY SCORING
+============================================================
+
+Court penalties are tracked separately from normal penalties. There is
+no 52-point game-ending limit for Court penalties. Court penalties do
+not themselves end the game.
+
+One Court is treated as one Court penalty point. One Naresh Court is
+equal to four Courts.
+
+Successful Court: - Subtract 1 Court penalty point from the opposing
+team’s existing Court penalty. - If the subtraction exceeds the
+opponent’s penalty, transfer the excess to the bidding team’s Court
+penalty.
+
+Failed Court: - Add 2 Court penalty points to the opposing team. -
+Transfer any existing Court penalty held by the failing team to the
+opposing team. - The failing team’s Court penalty becomes 0.
+
+Example: - Team A has 1 Court penalty point. - Team B fails a Court. -
+Team A’s 1 point transfers to Team B, and Team B also receives 2
+points. - Final result: Team A = 0, Team B = 3.
+
+============================================================ 13. NARESH
+COURT ============================================================
+
+Naresh Court (NC) is equal to 4 Courts.
+
+Naresh Court choice: - After all 8 cards have been dealt, the Joker
+holder receives a private popup with two options: “Naresh Court” and
+“Pass”. - If the Joker holder chooses Pass, the normal auction result
+and selected trump remain valid. - If the Joker holder chooses Naresh
+Court, the normal auction result and selected trump are cancelled. - The
+normal bid has no value for that hand. - The Joker holder becomes the
+Naresh Court bidder. - The Joker holder must lead the first trick with
+the Joker. - There is no trump in Naresh Court. - The Naresh Court
+bidder’s team must win all 8 tricks.
+
+Successful Naresh Court: - Subtract 4 Court penalty points from the
+opposing team. - If the subtraction exceeds the opponent’s Court
+penalty, transfer the excess to the Naresh Court bidder’s team.
+
+Failed Naresh Court: - Add 8 Court penalty points to the opposing
+team. - Transfer any existing Court penalty held by the failing team to
+the opposing team. - The failing team’s Court penalty becomes 0.
+
+Naresh Court does not change the normal-penalty scoreboard.
+
+============================================================ 14. GAME UI
+AND IMPLEMENTATION REQUIREMENTS
+============================================================
+
+These are implementation requirements for the digital game, not
+additional card rules:
+
+-   Support both 4-player and 6-player games.
+-   Use anticlockwise play and dealer rotation.
+-   Provide local/offline gameplay with computer-controlled opponents.
+-   Provide online multiplayer with private rooms and room codes.
+-   Keep each player’s hand private in online multiplayer.
+-   Synchronize public game state between players.
+-   Validate all moves, bids, trump actions, trick winners and scoring.
+-   Provide the first-five-card display before the normal auction.
+-   Show the Naresh Court/Pass popup privately to the Joker holder only
+    after all 8 cards are dealt.
+-   Show the invalid Joker-leading message exactly as specified.
+-   Support the early-failure check and prevent duplicate scoring.
+-   Keep normal penalties and Court penalties in separate score
+    counters.
+-   Use landscape orientation.
+-   Preserve the existing project and interface when adding game logic.
+-   Do not claim the game is complete until all rules and game flows
+    have been tested.
+
+============================================================ 15. OPEN
+QUESTION THAT MUST BE RESOLVED
+============================================================
+
+Does the final-card Joker disqualification rule apply during Naresh
+Court too?
+
+Current confirmed rule: - It applies in a normal hand. - Its application
+in Naresh Court has not yet been specified.
+
+Do not silently decide this. Ask the game owner before implementing that
+case.
+
+END OF RULEBOOK

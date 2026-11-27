@@ -1,0 +1,261 @@
+package com.example
+
+import android.content.pm.ActivityInfo
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.data.auth.authStateFlow
+import com.example.data.auth.signOutUser
+import com.example.data.model.UiState
+import com.example.data.network.NetworkMonitor
+import com.example.data.repository.CourtPieceRepository
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.GameTableScreen
+import com.example.ui.screens.GameTableShowcaseScreen
+import com.example.ui.screens.LobbyScreen
+import com.example.ui.screens.OfflineGameTableScreen
+import com.example.ui.screens.WaitingRoomScreen
+import com.example.ui.theme.CourtPieceTheme
+import com.example.ui.theme.CreamText
+import com.example.ui.theme.GoldRoyal
+import com.example.ui.viewmodel.LobbyViewModel
+import com.example.ui.viewmodel.RoomViewModel
+import com.example.voice.RoomVoiceEngine
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+
+const val ROUTE_LOBBY = "lobby"
+const val ROUTE_ROOM = "room/{roomId}"
+const val ROUTE_OFFLINE_GAME = "offline/{playerCount}"
+const val ROUTE_SHOWCASE = "table_showcase/{playerCount}"
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        enableEdgeToEdge()
+        setContent {
+            CourtPieceTheme {
+                AppContent()
+            }
+        }
+    }
+}
+
+@Composable
+fun AppContent(auth: FirebaseAuth = Firebase.auth) {
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val user = currentUser
+    var unauthOfflinePlayerCount by rememberSaveable { mutableStateOf<Int?>(null) }
+
+    if (user == null) {
+        val offlineCount = unauthOfflinePlayerCount
+        if (offlineCount != null) {
+            OfflineGameTableScreen(
+                playerCount = offlineCount,
+                humanDisplayName = "You",
+                onNavigateBack = { unauthOfflinePlayerCount = null }
+            )
+        } else {
+            AuthScreen(
+                onAuthSuccess = { unauthOfflinePlayerCount = null },
+                onPlayOffline = { count -> unauthOfflinePlayerCount = count }
+            )
+        }
+    } else {
+        val uid = user.uid
+        val defaultName = user.displayName?.takeIf { it.isNotBlank() } ?: "Royal Player"
+        key(uid) {
+            AuthenticatedNavHost(
+                currentUserId = uid,
+                defaultDisplayName = defaultName
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedNavHost(
+    currentUserId: String,
+    defaultDisplayName: String
+) {
+    val navController = rememberNavController()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    NavHost(
+        navController = navController,
+        startDestination = ROUTE_LOBBY
+    ) {
+        composable(ROUTE_LOBBY) {
+            val lobbyViewModel: LobbyViewModel = viewModel(
+                key = currentUserId,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY])
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
+                        LobbyViewModel(
+                            repository = CourtPieceRepository(db),
+                            networkMonitor = NetworkMonitor(app),
+                            currentUserId = currentUserId,
+                            defaultDisplayName = defaultDisplayName
+                        )
+                    }
+                }
+            )
+
+            LobbyScreen(
+                viewModel = lobbyViewModel,
+                fallbackUserName = defaultDisplayName,
+                onOpenRoom = { roomId ->
+                    navController.navigate("room/$roomId") {
+                        launchSingleTop = true
+                    }
+                },
+                onOpenOfflineGame = { playerCount ->
+                    navController.navigate("offline/$playerCount") {
+                        launchSingleTop = true
+                    }
+                },
+                onOpenShowcase = { playerCount ->
+                    navController.navigate("table_showcase/$playerCount") {
+                        launchSingleTop = true
+                    }
+                },
+                onSignOut = {
+                    signOutUser(credentialManager, scope)
+                }
+            )
+        }
+
+        composable(
+            route = ROUTE_OFFLINE_GAME,
+            arguments = listOf(navArgument("playerCount") { type = NavType.IntType })
+        ) { backStackEntry ->
+            val playerCount = backStackEntry.arguments?.getInt("playerCount") ?: 4
+            OfflineGameTableScreen(
+                playerCount = playerCount,
+                humanDisplayName = defaultDisplayName,
+                onNavigateBack = {
+                    navController.popBackStack(ROUTE_LOBBY, inclusive = false)
+                }
+            )
+        }
+
+        composable(
+            route = ROUTE_SHOWCASE,
+            arguments = listOf(navArgument("playerCount") { type = NavType.IntType })
+        ) { backStackEntry ->
+            val playerCount = backStackEntry.arguments?.getInt("playerCount") ?: 4
+            GameTableShowcaseScreen(
+                initialPlayerCount = playerCount,
+                onNavigateBackToLobby = {
+                    navController.popBackStack(ROUTE_LOBBY, inclusive = false)
+                }
+            )
+        }
+
+        composable(
+            route = ROUTE_ROOM,
+            arguments = listOf(navArgument("roomId") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val roomId = backStackEntry.arguments?.getString("roomId").orEmpty()
+            val roomViewModel: RoomViewModel = viewModel(
+                key = "${currentUserId}_$roomId",
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY])
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
+                        RoomViewModel(
+                            repository = CourtPieceRepository(db),
+                            networkMonitor = NetworkMonitor(app),
+                            voiceEngine = RoomVoiceEngine(app),
+                            currentUserId = currentUserId,
+                            roomId = roomId
+                        )
+                    }
+                }
+            )
+
+            val roomState by roomViewModel.roomState.collectAsStateWithLifecycle()
+            val room = (roomState as? UiState.Success)?.data
+
+            when {
+                roomState is UiState.Loading -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = GoldRoyal)
+                    }
+                }
+                room?.status == "PLAYING" -> {
+                    GameTableScreen(
+                        viewModel = roomViewModel,
+                        onNavigateBackToLobby = {
+                            navController.popBackStack(ROUTE_LOBBY, inclusive = false)
+                        }
+                    )
+                }
+                room?.status == "FINISHED" -> {
+                    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text("This table has been closed.", color = CreamText)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(onClick = { navController.popBackStack(ROUTE_LOBBY, inclusive = false) }) {
+                                Text("Return to Lobby")
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    WaitingRoomScreen(
+                        viewModel = roomViewModel,
+                        onNavigateBackToLobby = {
+                            navController.popBackStack(ROUTE_LOBBY, inclusive = false)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}

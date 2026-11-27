@@ -1,0 +1,299 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated player profile and active room reconnection pointer.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player display name shown at the card table (1-40 chars)."
+        },
+        "avatarIndex": {
+          "type": "integer",
+          "description": "Selected royal emblem avatar index (0-11)."
+        },
+        "activeRoomId": {
+          "type": "string",
+          "description": "Active room document ID for instant disconnect recovery, or empty string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "displayName", "avatarIndex", "activeRoomId", "createdAt", "updatedAt"]
+    },
+    "RoomCodeLookup": {
+      "title": "RoomCodeLookup",
+      "description": "Private 6-character room code lookup mapping to a multiplayer table roomId.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Target room document ID."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room host."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Configured table capacity (4 or 6)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["WAITING", "PLAYING", "FINISHED", "CLOSED"],
+          "description": "Current room lifecycle state."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when room code was issued (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last status update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["roomId", "hostUid", "playerCount", "status", "createdAt", "updatedAt"]
+    },
+    "GameRoom": {
+      "title": "GameRoom",
+      "description": "Public table state for 4-player and 6-player anticlockwise Court Piece rooms. Never contains hidden player hands.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "6-character uppercase room invite code."
+        },
+        "roomName": {
+          "type": "string",
+          "description": "Table name (1-40 chars)."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "UID of the player who created the table."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Number of seats at the table (4 or 6)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["WAITING", "PLAYING", "FINISHED"],
+          "description": "Room lifecycle status."
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["LOBBY", "AWAITING_RULEBOOK", "TABLE_PREVIEW"],
+          "description": "Current table UI phase."
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["ANTICLOCKWISE"],
+          "description": "Turn progression direction around the table."
+        },
+        "rulebookStatus": {
+          "type": "string",
+          "description": "Rule engine status marker."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded array of joined player UIDs (1-6) used for membership authorization and active-room queries."
+        },
+        "seats": {
+          "type": "array",
+          "description": "Ordered anticlockwise seat objects (0..playerCount-1) with public seat metadata and cardCount."
+        },
+        "connectionStates": {
+          "type": "object",
+          "description": "Map of uid to ONLINE or OFFLINE connection marker."
+        },
+        "heartbeats": {
+          "type": "object",
+          "description": "Map of uid to server Timestamp of latest presence heartbeat."
+        },
+        "dealerSeatIndex": {
+          "type": "integer",
+          "description": "Current dealer seat index (0-5)."
+        },
+        "currentTurnSeatIndex": {
+          "type": "integer",
+          "description": "Current active turn seat index (0-5)."
+        },
+        "trumpSuit": {
+          "type": "string",
+          "enum": ["NONE", "SPADES", "HEARTS", "DIAMONDS", "CLUBS"],
+          "description": "Publicly visible trump suit once revealed, or NONE."
+        },
+        "trumpRevealed": {
+          "type": "boolean",
+          "description": "Whether the trump suit is currently revealed on the table."
+        },
+        "teamAScore": {
+          "type": "integer",
+          "description": "Cumulative score for Team A (even seats)."
+        },
+        "teamBScore": {
+          "type": "integer",
+          "description": "Cumulative score for Team B (odd seats)."
+        },
+        "teamATricks": {
+          "type": "integer",
+          "description": "Tricks won in current hand by Team A."
+        },
+        "teamBTricks": {
+          "type": "integer",
+          "description": "Tricks won in current hand by Team B."
+        },
+        "currentTrick": {
+          "type": "array",
+          "description": "Public face-up cards currently played to the center trick."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when room was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when room was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "roomCode",
+        "roomName",
+        "hostUid",
+        "playerCount",
+        "status",
+        "phase",
+        "direction",
+        "rulebookStatus",
+        "memberUids",
+        "seats",
+        "connectionStates",
+        "heartbeats",
+        "dealerSeatIndex",
+        "currentTurnSeatIndex",
+        "trumpSuit",
+        "trumpRevealed",
+        "teamAScore",
+        "teamBScore",
+        "teamATricks",
+        "teamBTricks",
+        "currentTrick",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlayerHand": {
+      "title": "PlayerHand",
+      "description": "Strictly private player hand document readable only by the owning playerUid.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID."
+        },
+        "playerUid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the document ID."
+        },
+        "cards": {
+          "type": "array",
+          "description": "Private list of card objects held by this player (max 13)."
+        },
+        "handCount": {
+          "type": "integer",
+          "description": "Count of cards currently in hand (0-13)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when hand was updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["roomId", "playerUid", "cards", "handCount", "updatedAt"]
+    },
+    "VoiceStream": {
+      "title": "VoiceStream",
+      "description": "Per-player voice microphone state and rolling encoded audio packet buffer for room voice chat.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID."
+        },
+        "speakerUid": {
+          "type": "string",
+          "description": "Speaker Firebase Auth UID matching the document ID."
+        },
+        "micEnabled": {
+          "type": "boolean",
+          "description": "Whether the player currently has their microphone enabled."
+        },
+        "speaking": {
+          "type": "boolean",
+          "description": "Whether active voice energy is currently being transmitted."
+        },
+        "audioLevel": {
+          "type": "number",
+          "description": "Normalized microphone level from 0.0 to 1.0."
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Monotonically increasing audio packet sequence counter."
+        },
+        "sampleRate": {
+          "type": "integer",
+          "description": "PCM audio sample rate in Hz (8000)."
+        },
+        "frames": {
+          "type": "array",
+          "description": "Rolling ring buffer of up to 3 encoded mu-law audio frames."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest voice state or packet (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["roomId", "speakerUid", "micEnabled", "speaking", "audioLevel", "seq", "sampleRate", "frames", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private player profile documents."
+    },
+    "/roomCodes/{roomCode}": {
+      "schema": { "$ref": "#/entities/RoomCodeLookup" },
+      "description": "Direct lookup from 6-char private room code to roomId."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/GameRoom" },
+      "description": "Shared public room and table state."
+    },
+    "/rooms/{roomId}/playerHands/{playerUid}": {
+      "schema": { "$ref": "#/entities/PlayerHand" },
+      "description": "Private player hand subcollection strictly isolated to request.auth.uid == playerUid."
+    },
+    "/rooms/{roomId}/voiceStreams/{speakerUid}": {
+      "schema": { "$ref": "#/entities/VoiceStream" },
+      "description": "Real-time voice chat state and encoded frames readable by room members and writable only by the speaker."
+    }
+  }
+}
