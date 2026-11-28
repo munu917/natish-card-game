@@ -45,7 +45,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,8 +59,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import com.example.R
+import com.example.data.auth.findActivity
 import com.example.data.auth.onGoogleSignInClicked
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 import com.example.ui.theme.CreamText
 import com.example.ui.theme.EmeraldAbyss
 import com.example.ui.theme.EmeraldBorder
@@ -75,15 +81,19 @@ import com.example.ui.theme.StatusOffline
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit,
-    onPlayOffline: (Int) -> Unit = {}
+    onAuthSuccess: (FirebaseUser) -> Unit,
+    onPlayOffline: (Int) -> Unit = {},
+    initialErrorMessage: String? = null,
+    auth: FirebaseAuth = Firebase.auth
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val lifecycleScope = LocalLifecycleOwner.current.lifecycleScope
+    val credentialManager = remember(context) {
+        CredentialManager.create(context.findActivity() ?: context)
+    }
 
     var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember(initialErrorMessage) { mutableStateOf(initialErrorMessage) }
     var visible by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -159,7 +169,7 @@ fun AuthScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    if (errorMessage != null) {
+                    if (!errorMessage.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = StatusOffline.copy(alpha = 0.16f),
@@ -167,11 +177,12 @@ fun AuthScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 8.dp)
+                                .testTag("auth_error_banner")
                         ) {
                             Text(
                                 text = errorMessage ?: "",
                                 color = CreamText,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(10.dp),
                                 textAlign = TextAlign.Center
                             )
@@ -185,17 +196,19 @@ fun AuthScreen(
                             onGoogleSignInClicked(
                                 context = context,
                                 credentialManager = credentialManager,
-                                onAuthSuccess = {
+                                onAuthSuccess = { user ->
                                     isLoading = false
-                                    onAuthSuccess()
+                                    onAuthSuccess(user)
                                 },
                                 onAuthError = { msg ->
                                     isLoading = false
                                     errorMessage = msg
                                 },
-                                scope = scope,
-                                onAuthCancelled = {
+                                scope = lifecycleScope,
+                                auth = auth,
+                                onAuthCancelled = { msg ->
                                     isLoading = false
+                                    errorMessage = msg
                                 }
                             )
                         },

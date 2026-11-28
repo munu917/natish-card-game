@@ -104,24 +104,32 @@ class MainActivity : ComponentActivity() {
 fun AppContent(auth: FirebaseAuth = Firebase.auth) {
     var startupState by remember(auth) { mutableStateOf<StartupAuthState>(StartupAuthState.Checking) }
     var verifiedUid by remember(auth) { mutableStateOf<String?>(null) }
+    var startupAuthError by remember(auth) { mutableStateOf<String?>(null) }
+    var isInitialAuthEmission by remember(auth) { mutableStateOf(true) }
     var unauthOfflinePlayerCount by rememberSaveable { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(auth) {
         auth.authStateFlow().collect { firebaseUser ->
+            val isStartupCheck = isInitialAuthEmission
+            isInitialAuthEmission = false
             if (firebaseUser == null) {
                 verifiedUid = null
                 startupState = StartupAuthState.Unauthenticated
-            } else if (verifiedUid == firebaseUser.uid) {
+            } else if (verifiedUid == firebaseUser.uid || !isStartupCheck) {
+                verifiedUid = firebaseUser.uid
                 unauthOfflinePlayerCount = null
+                startupAuthError = null
                 startupState = StartupAuthState.Authenticated(firebaseUser)
             } else {
                 val valid = verifyPersistedSession(auth, firebaseUser)
-                if (valid) {
+                if (valid || verifiedUid == firebaseUser.uid) {
                     verifiedUid = firebaseUser.uid
                     unauthOfflinePlayerCount = null
+                    startupAuthError = null
                     startupState = StartupAuthState.Authenticated(firebaseUser)
                 } else {
                     verifiedUid = null
+                    startupAuthError = "Your saved Google session expired. Please sign in again."
                     startupState = StartupAuthState.Unauthenticated
                 }
             }
@@ -142,8 +150,15 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
                 )
             } else {
                 AuthScreen(
-                    onAuthSuccess = { unauthOfflinePlayerCount = null },
-                    onPlayOffline = { count -> unauthOfflinePlayerCount = count }
+                    onAuthSuccess = { user ->
+                        verifiedUid = user.uid
+                        unauthOfflinePlayerCount = null
+                        startupAuthError = null
+                        startupState = StartupAuthState.Authenticated(user)
+                    },
+                    onPlayOffline = { count -> unauthOfflinePlayerCount = count },
+                    initialErrorMessage = startupAuthError,
+                    auth = auth
                 )
             }
         }
@@ -154,7 +169,8 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
             key(uid) {
                 AuthenticatedNavHost(
                     currentUserId = uid,
-                    defaultDisplayName = defaultName
+                    defaultDisplayName = defaultName,
+                    auth = auth
                 )
             }
         }
@@ -216,7 +232,8 @@ private fun StartupAuthLoadingScreen() {
 @Composable
 private fun AuthenticatedNavHost(
     currentUserId: String,
-    defaultDisplayName: String
+    defaultDisplayName: String,
+    auth: FirebaseAuth = Firebase.auth
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -264,7 +281,7 @@ private fun AuthenticatedNavHost(
                     }
                 },
                 onSignOut = {
-                    signOutUser(credentialManager, scope)
+                    signOutUser(credentialManager, scope, auth)
                 }
             )
         }
