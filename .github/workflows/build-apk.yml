@@ -76,21 +76,93 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare debug keystore
+      - name: Prepare and verify debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -s debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          python3 - <<'EOF'
+          import base64, json, os, re, subprocess, sys
+
+          keystore_path = "debug.keystore"
+          b64_file_path = "debug.keystore.base64"
+
+          if os.path.exists(b64_file_path) and os.path.getsize(b64_file_path) > 0:
+              with open(b64_file_path, "r", encoding="utf-8") as f:
+                  b64_text = "".join(f.read().split())
+              source = "debug.keystore.base64"
+          else:
+              b64_text = "".join(os.environ.get("DEBUG_KEYSTORE_BASE64", "").split())
+              source = "DEBUG_KEYSTORE_BASE64 secret"
+
+          if not b64_text:
+              print(
+                  "::error::Missing debug keystore. Include debug.keystore.base64 in the repository "
+                  "or set the DEBUG_KEYSTORE_BASE64 repository secret in GitHub Settings -> Secrets and variables -> Actions. "
+                  "Refusing to generate a random replacement key.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          try:
+              keystore_bytes = base64.b64decode(b64_text, validate=True)
+          except Exception:
+              print(f"::error::Invalid base64 encoding in {source}.", file=sys.stderr)
+              sys.exit(1)
+
+          with open(keystore_path, "wb") as out:
+              out.write(keystore_bytes)
+          print(f"Restored {keystore_path} from {source}.")
+
+          proc = subprocess.run(
+              [
+                  "keytool", "-list", "-v",
+                  "-keystore", keystore_path,
+                  "-storepass", "android",
+                  "-alias", "androiddebugkey",
+              ],
+              capture_output=True,
+              text=True,
+          )
+          if proc.returncode != 0:
+              print(
+                  "::error::debug.keystore is invalid or missing alias 'androiddebugkey'.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          sha1_match = re.search(r"SHA1:\s*([0-9A-Fa-f:]+)", proc.stdout)
+          if not sha1_match:
+              print("::error::Could not extract SHA-1 fingerprint from debug.keystore.", file=sys.stderr)
+              sys.exit(1)
+
+          actual_sha1_colon = sha1_match.group(1).upper()
+          actual_sha1_hex = actual_sha1_colon.replace(":", "")
+
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              gs_data = json.load(f)
+          registered_hashes = {
+              c.get("android_info", {}).get("certificate_hash", "").replace(":", "").strip().upper()
+              for client in gs_data.get("client", [])
+              for c in client.get("oauth_client", [])
+              if c.get("android_info", {}).get("certificate_hash")
+          }
+          if not registered_hashes:
+              print(
+                  "::error::No Android certificate_hash found in app/google-services.json to verify keystore SHA-1.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          if actual_sha1_hex not in registered_hashes:
+              print(
+                  f"::error::debug.keystore SHA-1 ({actual_sha1_colon}) does not match Firebase registered certificate_hash. "
+                  "Stopping build to prevent 'App not installed' and Google Sign-In SHA-1 mismatch.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          print(f"Verified debug.keystore SHA-1 matches Firebase: {actual_sha1_colon}")
+          EOF
 
       - name: Build Android APK
         run: gradle assembleDebug
