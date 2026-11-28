@@ -15,6 +15,32 @@ jobs:
       - name: Checkout project
         uses: actions/checkout@v4
 
+      - name: Verify Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::Missing app/google-services.json. Commit app/google-services.json (with Web OAuth client_type 3) or set the GOOGLE_SERVICES_JSON secret so Google Services generates default_web_client_id."
+            exit 1
+          fi
+          python3 - <<'EOF'
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          clients = data.get("client", [])
+          has_web_client = any(
+              c.get("client_type") == 3
+              for client in clients
+              for c in client.get("oauth_client", [])
+          )
+          if not has_web_client:
+              print("::error::app/google-services.json is missing a Web OAuth client (client_type: 3) required to generate default_web_client_id. Enable Google Sign-In in Firebase Console -> Authentication -> Sign-in method and download updated google-services.json.", file=sys.stderr)
+              sys.exit(1)
+          EOF
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
