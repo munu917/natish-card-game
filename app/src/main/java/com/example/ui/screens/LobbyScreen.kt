@@ -74,6 +74,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.GameRoom
 import com.example.data.model.UiState
 import com.example.ui.components.RoyalAvatarBadge
+import com.google.firebase.Timestamp
+import java.text.DateFormat
 import com.example.ui.theme.CreamText
 import com.example.ui.theme.EmeraldAbyss
 import com.example.ui.theme.EmeraldBorder
@@ -581,6 +583,7 @@ fun LobbyScreen(
         EditProfileDialog(
             initialName = playerName,
             initialAvatarIndex = avatarIndex,
+            firstSignInAt = currentProfile?.firstSignInAt,
             onDismiss = { showProfileDialog = false },
             onSave = { newName, newAvatar ->
                 showProfileDialog = false
@@ -712,11 +715,17 @@ private fun ActiveReconnectRoomCard(
 private fun EditProfileDialog(
     initialName: String,
     initialAvatarIndex: Int,
+    firstSignInAt: Timestamp?,
     onDismiss: () -> Unit,
     onSave: (String, Int) -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
     var selectedAvatar by remember { mutableIntStateOf(initialAvatarIndex) }
+    val firstSignInFormatted = remember(firstSignInAt) {
+        firstSignInAt?.toDate()?.let { date ->
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(date)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -741,6 +750,13 @@ private fun EditProfileDialog(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (firstSignInFormatted != null) {
+                    Text(
+                        text = "First signed in: $firstSignInFormatted",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MutedSage
+                    )
+                }
                 Text(
                     text = "Royal Emblem",
                     style = MaterialTheme.typography.labelLarge,

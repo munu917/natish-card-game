@@ -20,6 +20,8 @@ data class UserProfile(
     val displayName: String = "",
     val avatarIndex: Int = 0,
     val activeRoomId: String = "",
+    val firstSignInAt: Timestamp? = null,
+    @ServerTimestamp val lastSignInAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

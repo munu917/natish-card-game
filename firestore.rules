@@ -53,6 +53,8 @@ service cloud.firestore {
              data.avatarIndex >= 0 &&
              data.avatarIndex <= 11 &&
              data.activeRoomId is string &&
+             (!('firstSignInAt' in data) || (data.firstSignInAt is timestamp && data.firstSignInAt <= request.time)) &&
+             (!('lastSignInAt' in data) || (data.lastSignInAt is timestamp && data.lastSignInAt <= request.time)) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
@@ -165,17 +167,39 @@ service cloud.firestore {
                        isValidId(userId) &&
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
-                       incoming().keys().hasAll(['userId', 'displayName', 'avatarIndex', 'activeRoomId', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'avatarIndex', 'activeRoomId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'avatarIndex', 'activeRoomId',
+                         'firstSignInAt', 'lastSignInAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'avatarIndex', 'activeRoomId',
+                         'firstSignInAt', 'lastSignInAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().firstSignInAt is timestamp &&
+                       incoming().firstSignInAt <= request.time &&
+                       incoming().lastSignInAt is timestamp &&
+                       incoming().lastSignInAt <= request.time &&
                        isValidUserProfile(incoming());
 
       allow update: if isSignedIn() &&
                        isValidId(userId) &&
                        isValidUserProfile(incoming()) &&
                        request.auth.uid == userId &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarIndex', 'activeRoomId', 'updatedAt']);
+                       incoming().userId == request.auth.uid &&
+                       (!('userId' in existing()) || existing().userId == null || incoming().userId == existing().userId) &&
+                       (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt) &&
+                       (
+                         !('firstSignInAt' in existing()) ||
+                         existing().firstSignInAt == null ||
+                         (
+                           !('firstSignInAt' in incoming().diff(existing()).affectedKeys()) &&
+                           incoming().firstSignInAt == existing().firstSignInAt
+                         )
+                       ) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'userId', 'displayName', 'avatarIndex', 'activeRoomId',
+                         'firstSignInAt', 'lastSignInAt', 'createdAt', 'updatedAt'
+                       ]);
 
       allow delete: if false;
     }
@@ -279,6 +303,10 @@ service cloud.firestore {
                              'createdAt', 'memberUids', 'connectionStates', 'heartbeats', 'status'
                            ]) &&
                            (
+                             !existing().trumpRevealed ||
+                             (incoming().trumpRevealed == true && incoming().trumpSuit == existing().trumpSuit)
+                           ) &&
+                           (
                              (existing().phase in ['NORMAL_AUCTION', 'TRICK_PLAYING'] && existing().currentTurnUid == request.auth.uid) ||
                              (existing().phase in ['TRUMP_SELECTION', 'TRICK_PLAYING', 'MID_HAND_BIDDING'] && existing().bidderUid == request.auth.uid) ||
                              (existing().phase == 'NARESH_COURT_DECISION' && callerHasJoker(roomId, request.auth.uid))
@@ -338,8 +366,23 @@ service cloud.firestore {
         allow get: if isSignedIn() &&
                       isValidId(roomId) &&
                       isValidId(callerUid) &&
-                      request.auth.uid == callerUid &&
-                      isRoomMember(roomId);
+                      isRoomMember(roomId) &&
+                      (
+                        request.auth.uid == callerUid ||
+                        (
+                          get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'PLAYING' &&
+                          get(/databases/$(database)/documents/rooms/$(roomId)).data.phase == 'TRICK_PLAYING' &&
+                          !get(/databases/$(database)/documents/rooms/$(roomId)).data.nareshCourt &&
+                          get(/databases/$(database)/documents/rooms/$(roomId)).data.bidderUid == callerUid &&
+                          (
+                            get(/databases/$(database)/documents/rooms/$(roomId)).data.trumpRevealed ||
+                            (
+                              get(/databases/$(database)/documents/rooms/$(roomId)).data.currentTurnUid == request.auth.uid &&
+                              get(/databases/$(database)/documents/rooms/$(roomId)).data.currentTrick.size() > 0
+                            )
+                          )
+                        )
+                      );
         allow list: if false;
 
         allow create, update: if isSignedIn() &&

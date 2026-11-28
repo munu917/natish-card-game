@@ -129,12 +129,13 @@ test("Unauthenticated user: denied access to users, roomCodes, rooms, and player
   );
 });
 
-test("User profiles: owner create/read/update succeed; cross-user read/write fail", async () => {
+test("User profiles: owner create/read/update succeed; firstSignInAt immutable; cross-user read/write fail", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const ts = pastDate(3000);
+  const ts = pastDate(5000);
 
-  await assertSucceeds(
+  // Creating without firstSignInAt or lastSignInAt must fail
+  await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).set({
       userId: ALICE_UID,
       displayName: "Alice",
@@ -145,14 +146,111 @@ test("User profiles: owner create/read/update succeed; cross-user read/write fai
     })
   );
 
+  // Valid create with firstSignInAt and lastSignInAt succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      avatarIndex: 2,
+      activeRoomId: "",
+      firstSignInAt: ts,
+      lastSignInAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Updating profile & lastSignInAt without modifying firstSignInAt succeeds
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       displayName: "Alice Royal",
       activeRoomId: "room_1",
+      lastSignInAt: pastDate(1000),
       updatedAt: pastDate(1000),
     })
   );
 
+  // Attempting to overwrite firstSignInAt once set MUST fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      firstSignInAt: pastDate(500),
+      lastSignInAt: pastDate(500),
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Future timestamp spoofing must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      lastSignInAt: new Date(Date.now() + 60000),
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Legacy profile without firstSignInAt allows normal partial profile updates AND one-time backfill, then becomes immutable
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(BOB_UID).set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      avatarIndex: 1,
+      activeRoomId: "",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).update({
+      displayName: "Bob Updated",
+      updatedAt: pastDate(2500),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).update({
+      firstSignInAt: pastDate(2000),
+      lastSignInAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      firstSignInAt: pastDate(500),
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Incomplete legacy profile missing createdAt/activeRoomId/avatarIndex/firstSignInAt can be repaired once, then createdAt & firstSignInAt stay immutable
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(CHARLIE_UID).set({
+      displayName: "Charlie",
+      updatedAt: ts,
+    });
+  });
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  await assertSucceeds(
+    charlieDb.collection("users").doc(CHARLIE_UID).update({
+      userId: CHARLIE_UID,
+      avatarIndex: 0,
+      activeRoomId: "",
+      createdAt: pastDate(1800),
+      firstSignInAt: pastDate(1800),
+      lastSignInAt: pastDate(1800),
+      updatedAt: pastDate(1800),
+    })
+  );
+  await assertFails(
+    charlieDb.collection("users").doc(CHARLIE_UID).update({
+      createdAt: pastDate(200),
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    charlieDb.collection("users").doc(CHARLIE_UID).update({
+      firstSignInAt: pastDate(200),
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Cross-user isolation
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).update({
@@ -160,6 +258,7 @@ test("User profiles: owner create/read/update succeed; cross-user read/write fai
       updatedAt: pastDate(1000),
     })
   );
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).delete());
 });
 
 test("Room creation & roomCode lookup: atomic batch succeeds; unfiltered room list fails", async () => {
@@ -302,6 +401,114 @@ test("Multiplayer join, turn enforcement, Naresh Court Joker check, and trump se
     aliceDb.collection("rooms").doc("room_game").update({
       currentTrick: [{ seatIndex: 0, playerUid: ALICE_UID, playerName: "Alice", card: { id: "SA", suit: "SPADES", rank: "A", joker: false } }],
       updatedAt: pastDate(600),
+    })
+  );
+});
+
+test("Trump reveal by any eligible turn player: secret stays hidden until mid-trick turn and prevents repeated reveals", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const ts = pastDate(5000);
+
+  const batch = aliceDb.batch();
+  batch.set(aliceDb.collection("rooms").doc("room_reveal"), makeRoomPayload("room_reveal", "TRV999", ALICE_UID, 4, ts));
+  batch.set(aliceDb.collection("roomCodes").doc("TRV999"), makeRoomCodePayload("room_reveal", ALICE_UID, 4, ts));
+  await assertSucceeds(batch.commit());
+
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_reveal").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      seats: [makeSeat(ALICE_UID, "Alice", 0, 0, true), makeSeat(BOB_UID, "Bob", 1, 1, true)],
+      connectionStates: { [ALICE_UID]: "ONLINE", [BOB_UID]: "ONLINE" },
+      heartbeats: { [ALICE_UID]: ts, [BOB_UID]: pastDate(2000) },
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_reveal").update({
+      status: "PLAYING",
+      phase: "TRUMP_SELECTION",
+      highestBid: "FIVE",
+      highestBidderSeatIndex: 1,
+      bidderSeatIndex: 1,
+      bidderUid: BOB_UID,
+      currentTurnSeatIndex: 1,
+      currentTurnUid: BOB_UID,
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Bob (bidder) writes trumpSecret and moves room to DEAL_REMAINING_3
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_reveal").collection("trumpSecret").doc(BOB_UID).set({
+      roomId: "room_reveal",
+      callerUid: BOB_UID,
+      trumpOption: "SPADES",
+      updatedAt: pastDate(1200),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_reveal").update({
+      phase: "DEAL_REMAINING_3",
+      updatedAt: pastDate(1100),
+    })
+  );
+
+  // Host Alice moves to TRICK_PLAYING with Bob leading (trick empty)
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_reveal").update({
+      phase: "TRICK_PLAYING",
+      finalBid: "FIVE",
+      finalBidTarget: 5,
+      trumpSuit: "NONE",
+      trumpRevealed: false,
+      currentTurnSeatIndex: 1,
+      currentTurnUid: BOB_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Alice CANNOT peek at Bob's trumpSecret when it is not Alice's turn / trick is empty
+  await assertFails(aliceDb.collection("rooms").doc("room_reveal").collection("trumpSecret").doc(BOB_UID).get());
+  // Outsider Charlie cannot read either
+  await assertFails(charlieDb.collection("rooms").doc("room_reveal").collection("trumpSecret").doc(BOB_UID).get());
+
+  // Bob leads a Heart -> turn passes to Alice (currentTrick.size() == 1)
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_reveal").update({
+      currentTrick: [{ seatIndex: 1, playerUid: BOB_UID, playerName: "Bob", card: { id: "HA", suit: "HEARTS", rank: "A", joker: false } }],
+      currentTurnSeatIndex: 0,
+      currentTurnUid: ALICE_UID,
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Now on Alice's mid-trick turn, Alice CAN read trumpSecret/{BOB_UID} and reveal trump for everyone
+  await assertSucceeds(aliceDb.collection("rooms").doc("room_reveal").collection("trumpSecret").doc(BOB_UID).get());
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_reveal").update({
+      trumpSuit: "SPADES",
+      trumpRevealed: true,
+      revealedThisTrickByCaller: true,
+      statusMessage: "Alice revealed trump: Spades!",
+      updatedAt: pastDate(600),
+    })
+  );
+
+  // Repeated reveal or tampering with revealed trump MUST fail
+  await assertFails(
+    aliceDb.collection("rooms").doc("room_reveal").update({
+      trumpSuit: "HEARTS",
+      trumpRevealed: true,
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("rooms").doc("room_reveal").update({
+      trumpRevealed: false,
+      updatedAt: pastDate(300),
     })
   );
 });

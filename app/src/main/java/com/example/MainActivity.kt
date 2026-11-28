@@ -5,17 +5,27 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -25,7 +35,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -38,8 +53,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.auth.StartupAuthState
 import com.example.data.auth.authStateFlow
 import com.example.data.auth.signOutUser
+import com.example.data.auth.verifyPersistedSession
 import com.example.data.model.UiState
 import com.example.data.network.NetworkMonitor
 import com.example.data.repository.CourtPieceRepository
@@ -51,7 +68,12 @@ import com.example.ui.screens.OfflineGameTableScreen
 import com.example.ui.screens.WaitingRoomScreen
 import com.example.ui.theme.CourtPieceTheme
 import com.example.ui.theme.CreamText
+import com.example.ui.theme.EmeraldAbyss
+import com.example.ui.theme.EmeraldDeep
+import com.example.ui.theme.EmeraldFelt
+import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.GoldRoyal
+import com.example.ui.theme.MutedSage
 import com.example.ui.viewmodel.LobbyViewModel
 import com.example.ui.viewmodel.RoomViewModel
 import com.example.voice.RoomVoiceEngine
@@ -80,31 +102,112 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppContent(auth: FirebaseAuth = Firebase.auth) {
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
-    val user = currentUser
+    var startupState by remember(auth) { mutableStateOf<StartupAuthState>(StartupAuthState.Checking) }
+    var verifiedUid by remember(auth) { mutableStateOf<String?>(null) }
     var unauthOfflinePlayerCount by rememberSaveable { mutableStateOf<Int?>(null) }
 
-    if (user == null) {
-        val offlineCount = unauthOfflinePlayerCount
-        if (offlineCount != null) {
-            OfflineGameTableScreen(
-                playerCount = offlineCount,
-                humanDisplayName = "You",
-                onNavigateBack = { unauthOfflinePlayerCount = null }
-            )
-        } else {
-            AuthScreen(
-                onAuthSuccess = { unauthOfflinePlayerCount = null },
-                onPlayOffline = { count -> unauthOfflinePlayerCount = count }
-            )
+    LaunchedEffect(auth) {
+        auth.authStateFlow().collect { firebaseUser ->
+            if (firebaseUser == null) {
+                verifiedUid = null
+                startupState = StartupAuthState.Unauthenticated
+            } else if (verifiedUid == firebaseUser.uid) {
+                unauthOfflinePlayerCount = null
+                startupState = StartupAuthState.Authenticated(firebaseUser)
+            } else {
+                val valid = verifyPersistedSession(auth, firebaseUser)
+                if (valid) {
+                    verifiedUid = firebaseUser.uid
+                    unauthOfflinePlayerCount = null
+                    startupState = StartupAuthState.Authenticated(firebaseUser)
+                } else {
+                    verifiedUid = null
+                    startupState = StartupAuthState.Unauthenticated
+                }
+            }
         }
-    } else {
-        val uid = user.uid
-        val defaultName = user.displayName?.takeIf { it.isNotBlank() } ?: "Royal Player"
-        key(uid) {
-            AuthenticatedNavHost(
-                currentUserId = uid,
-                defaultDisplayName = defaultName
+    }
+
+    when (val state = startupState) {
+        is StartupAuthState.Checking -> {
+            StartupAuthLoadingScreen()
+        }
+        is StartupAuthState.Unauthenticated -> {
+            val offlineCount = unauthOfflinePlayerCount
+            if (offlineCount != null) {
+                OfflineGameTableScreen(
+                    playerCount = offlineCount,
+                    humanDisplayName = "You",
+                    onNavigateBack = { unauthOfflinePlayerCount = null }
+                )
+            } else {
+                AuthScreen(
+                    onAuthSuccess = { unauthOfflinePlayerCount = null },
+                    onPlayOffline = { count -> unauthOfflinePlayerCount = count }
+                )
+            }
+        }
+        is StartupAuthState.Authenticated -> {
+            val user = state.user
+            val uid = user.uid
+            val defaultName = user.displayName?.takeIf { it.isNotBlank() } ?: "Royal Player"
+            key(uid) {
+                AuthenticatedNavHost(
+                    currentUserId = uid,
+                    defaultDisplayName = defaultName
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartupAuthLoadingScreen() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(EmeraldAbyss, EmeraldDeep, EmeraldFelt, EmeraldAbyss)
+                )
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .testTag("startup_auth_loading_screen"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = EmeraldDeep,
+                shadowElevation = 8.dp,
+                modifier = Modifier.size(96.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_lobby_crest_1795791877837),
+                    contentDescription = "Natish Card Game emblem",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(18.dp))
+                )
+            }
+            Text(
+                text = "NATISH CARD GAME",
+                style = MaterialTheme.typography.titleLarge,
+                color = GoldChampagne
+            )
+            CircularProgressIndicator(
+                color = GoldRoyal,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(28.dp)
+            )
+            Text(
+                text = "Restoring your session...",
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedSage
             )
         }
     }

@@ -124,9 +124,14 @@ object CourtPieceBotAi {
             CourtPieceEngine.teamForSeat(currentWinnerSeat) == myTeam
         if (partnerWinning) return false
 
-        // Reveal if caller holds a suit trump card (or Joker trump -> no suit needed)
-        return state.hiddenTrump.suit != CardSuit.NONE &&
-            hand.any { !it.joker && it.cardSuit() == state.hiddenTrump.suit }
+        // Caller knows hidden trump and reveals when holding a trump suit card
+        if (seatIndex == state.bidderSeatIndex) {
+            return state.hiddenTrump.suit != CardSuit.NONE &&
+                hand.any { !it.joker && it.cardSuit() == state.hiddenTrump.suit }
+        }
+
+        // Non-caller bot does not peek at hidden trump; reveal if trick isn't already lost to Joker
+        return state.currentTrick.none { it.card.joker } && hand.isNotEmpty()
     }
 
     fun chooseCardToPlay(state: CourtPieceGameState, seatIndex: Int): PlayingCard {

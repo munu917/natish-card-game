@@ -430,4 +430,99 @@ class CourtPieceEngineTest {
         assertEquals(54, m.normalPenaltyA)
         assertEquals(0, m.normalPenaltyB)
     }
+
+    @Test
+    fun nonCallerIn4PCanOptionallyRevealTrumpAndMustPlayTrumpWhileNextPlayerIsUnrestricted() {
+        // Bidder is seat 0, hidden trump is HEARTS.
+        // Seat 1 leads SPADES A.
+        // Seat 2 (caller's partner, NOT the caller!) is void in SPADES and holds HEARTS 8 + CLUBS K + JOKER.
+        // Seat 3 is also void in SPADES and holds HEARTS 9 + CLUBS Q.
+        val base = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 1,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.HEARTS,
+            trumpRevealed = false,
+            isNareshCourt = false,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.DIAMONDS, "7")),
+                1 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.DIAMONDS, "8")),
+                2 to listOf(card(CardSuit.HEARTS, "8"), card(CardSuit.CLUBS, "K"), joker()),
+                3 to listOf(card(CardSuit.HEARTS, "9"), card(CardSuit.CLUBS, "Q"))
+            )
+        )
+
+        // Seat 1 leads SA -> cannot reveal on lead (trick empty)
+        assertFalse(CourtPieceEngine.canRevealTrump(base, 1))
+        var s = (CourtPieceEngine.playCard(base, 1, "SA") as EngineResult.Success).state
+
+        // Now Seat 2's turn and Seat 2 has no SPADES -> Seat 2 CAN reveal, others cannot
+        assertTrue(CourtPieceEngine.canRevealTrump(s, 2))
+        assertFalse(CourtPieceEngine.canRevealTrump(s, 0))
+
+        // Reveal remains optional: Seat 2 could play CK without revealing
+        assertTrue(CourtPieceEngine.playCard(s, 2, "CK") is EngineResult.Success)
+
+        // Seat 2 chooses to reveal hidden trump
+        s = (CourtPieceEngine.revealTrump(s, 2) as EngineResult.Success).state
+        assertTrue(s.trumpRevealed)
+        assertEquals(TrumpOption.HEARTS, s.hiddenTrump)
+        // Repeated reveal is blocked for everyone
+        assertFalse(CourtPieceEngine.canRevealTrump(s, 2))
+        assertTrue(CourtPieceEngine.revealTrump(s, 2) is EngineResult.InvalidMove)
+
+        // Revealer (Seat 2) must play HEARTS and cannot play CLUBS or JOKER
+        assertTrue(CourtPieceEngine.playCard(s, 2, "CK") is EngineResult.InvalidMove)
+        assertTrue(CourtPieceEngine.playCard(s, 2, "JOKER") is EngineResult.InvalidMove)
+        s = (CourtPieceEngine.playCard(s, 2, "H8") as EngineResult.Success).state
+
+        // Once revealer played, revealedThisTrickByCaller clears so Seat 3 is free to sluff CQ instead of H9!
+        assertFalse(s.revealedThisTrickByCaller)
+        s = (CourtPieceEngine.playCard(s, 3, "CQ") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 0, "S9") as EngineResult.Success).state
+
+        assertEquals(1, s.teamATricks)
+        assertEquals(2, s.lastTrickWinnerSeatIndex)
+    }
+
+    @Test
+    fun nonCallerIn6PCanRevealHiddenTrumpWhenVoidInLedSuit() {
+        val base = CourtPieceGameState(
+            playerCount = 6,
+            seats = seats6(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 0,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.CLUBS,
+            trumpRevealed = false,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.SPADES, "A")),
+                1 to listOf(card(CardSuit.CLUBS, "A")), // void in Spades
+                2 to listOf(card(CardSuit.SPADES, "K")),
+                3 to listOf(card(CardSuit.SPADES, "Q")),
+                4 to listOf(card(CardSuit.SPADES, "J")),
+                5 to listOf(card(CardSuit.SPADES, "10"))
+            )
+        )
+
+        var s = (CourtPieceEngine.playCard(base, 0, "SA") as EngineResult.Success).state
+        assertTrue(CourtPieceEngine.canRevealTrump(s, 1))
+        s = (CourtPieceEngine.revealTrump(s, 1) as EngineResult.Success).state
+        assertTrue(s.trumpRevealed)
+        assertFalse(CourtPieceEngine.canRevealTrump(s, 1))
+        s = (CourtPieceEngine.playCard(s, 1, "CA") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 2, "SK") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 3, "SQ") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 4, "SJ") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 5, "S10") as EngineResult.Success).state
+
+        assertEquals(1, s.teamBTricks)
+        assertEquals(1, s.lastTrickWinnerSeatIndex)
+    }
 }

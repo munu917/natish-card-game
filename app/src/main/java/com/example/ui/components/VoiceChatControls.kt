@@ -67,6 +67,7 @@ import com.example.ui.theme.CreamText
 import com.example.ui.theme.EmeraldAbyss
 import com.example.ui.theme.EmeraldBorder
 import com.example.ui.theme.EmeraldCardSurface
+import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldFelt
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.GoldRoyal
@@ -150,35 +151,30 @@ fun VoiceChatControlPill(
         label = "micBgColor"
     )
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = EmeraldCardSurface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (micEnabled || anyoneElseTalking) GoldRoyal.copy(alpha = 0.75f) else EmeraldBorder
-        ),
-        modifier = modifier
-    ) {
+    if (compact) {
         Row(
-            modifier = Modifier.padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 2.dp),
+            modifier = modifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            // Mic On/Off Button
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = micBgColor,
-                border = BorderStroke(1.dp, micBorderColor),
+            IconButton(
+                onClick = handleMicClick,
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = handleMicClick)
+                    .size(48.dp)
                     .testTag("voice_mic_toggle_button")
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = if (compact) 10.dp else 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                micEnabled && localSpeaking -> StatusOnline.copy(alpha = 0.24f)
+                                micEnabled -> GoldRoyal.copy(alpha = 0.2f)
+                                else -> EmeraldDeep.copy(alpha = 0.55f)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = when {
@@ -194,22 +190,9 @@ fun VoiceChatControlPill(
                         },
                         modifier = Modifier.size(18.dp)
                     )
-                    Text(
-                        text = when {
-                            compact && micEnabled -> "Mic On"
-                            compact -> "Mic"
-                            micEnabled && localSpeaking -> "Talking"
-                            micEnabled -> "Mic On"
-                            else -> "Mic Off"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (micEnabled) CreamText else MutedSage,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
             }
 
-            // Speaker Mute/Unmute Button
             IconButton(
                 onClick = onToggleSpeakerMute,
                 modifier = Modifier
@@ -219,42 +202,140 @@ fun VoiceChatControlPill(
                 Icon(
                     imageVector = if (speakerMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                     contentDescription = if (speakerMuted) "Unmute table audio" else "Mute table audio",
-                    tint = if (speakerMuted) StatusOffline else GoldChampagne,
-                    modifier = Modifier.size(20.dp)
+                    tint = if (speakerMuted) StatusOffline else GoldChampagne.copy(alpha = 0.85f),
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
-            // Active Voice Roster Button
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (anyoneElseTalking) StatusOnline.copy(alpha = 0.16f) else EmeraldFelt.copy(alpha = 0.8f),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (anyoneElseTalking) StatusOnline else GoldRoyal.copy(alpha = 0.45f)
-                ),
+            Row(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable { showRosterDialog = true }
-                    .testTag("voice_roster_button")
+                    .padding(horizontal = 6.dp)
+                    .testTag("voice_roster_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Icon(
+                    imageVector = Icons.Filled.RecordVoiceOver,
+                    contentDescription = "Open table voice roster",
+                    tint = if (anyoneElseTalking) StatusOnline else MutedSage,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "$activeMicCount/${seats.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (anyoneElseTalking) StatusOnline else MutedSage,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = EmeraldCardSurface,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (micEnabled || anyoneElseTalking) GoldRoyal.copy(alpha = 0.75f) else EmeraldBorder
+            ),
+            modifier = modifier
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Mic On/Off Button
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = micBgColor,
+                    border = BorderStroke(1.dp, micBorderColor),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = handleMicClick)
+                        .testTag("voice_mic_toggle_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                micEnabled && localSpeaking -> Icons.Filled.GraphicEq
+                                micEnabled -> Icons.Filled.Mic
+                                else -> Icons.Filled.MicOff
+                            },
+                            contentDescription = if (micEnabled) "Turn microphone off" else "Turn microphone on",
+                            tint = when {
+                                micEnabled && localSpeaking -> StatusOnline
+                                micEnabled -> GoldChampagne
+                                else -> MutedSage
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = when {
+                                micEnabled && localSpeaking -> "Talking"
+                                micEnabled -> "Mic On"
+                                else -> "Mic Off"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (micEnabled) CreamText else MutedSage,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                // Speaker Mute/Unmute Button
+                IconButton(
+                    onClick = onToggleSpeakerMute,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("voice_speaker_toggle_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.RecordVoiceOver,
-                        contentDescription = "Open table voice roster",
-                        tint = if (anyoneElseTalking) StatusOnline else GoldChampagne,
-                        modifier = Modifier.size(16.dp)
+                        imageVector = if (speakerMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (speakerMuted) "Unmute table audio" else "Mute table audio",
+                        tint = if (speakerMuted) StatusOffline else GoldChampagne,
+                        modifier = Modifier.size(20.dp)
                     )
-                    Text(
-                        text = "$activeMicCount/${seats.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GoldChampagne,
-                        fontWeight = FontWeight.Bold
-                    )
+                }
+
+                // Active Voice Roster Button
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (anyoneElseTalking) StatusOnline.copy(alpha = 0.16f) else EmeraldFelt.copy(alpha = 0.8f),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (anyoneElseTalking) StatusOnline else GoldRoyal.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showRosterDialog = true }
+                        .testTag("voice_roster_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.RecordVoiceOver,
+                            contentDescription = "Open table voice roster",
+                            tint = if (anyoneElseTalking) StatusOnline else GoldChampagne,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "$activeMicCount/${seats.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoldChampagne,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

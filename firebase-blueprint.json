@@ -21,6 +21,16 @@
           "type": "string",
           "description": "Active room document ID for instant disconnect recovery, or empty string."
         },
+        "firstSignInAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp of the player's first successful sign-in (FieldValue.serverTimestamp())."
+        },
+        "lastSignInAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the player's most recent sign-in or restored session (FieldValue.serverTimestamp())."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -32,7 +42,7 @@
           "description": "Server timestamp when profile was last updated (FieldValue.serverTimestamp())."
         }
       },
-      "required": ["userId", "displayName", "avatarIndex", "activeRoomId", "createdAt", "updatedAt"]
+      "required": ["userId", "displayName", "avatarIndex", "activeRoomId", "firstSignInAt", "lastSignInAt", "createdAt", "updatedAt"]
     },
     "RoomCodeLookup": {
       "title": "RoomCodeLookup",

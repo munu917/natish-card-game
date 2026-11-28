@@ -15,6 +15,8 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -27,12 +29,41 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
+sealed interface StartupAuthState {
+    data object Checking : StartupAuthState
+    data class Authenticated(val user: FirebaseUser) : StartupAuthState
+    data object Unauthenticated : StartupAuthState
+}
+
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
         trySend(auth.currentUser)
     }
     addAuthStateListener(listener)
     awaitClose { removeAuthStateListener(listener) }
+}
+
+/**
+ * Verifies a persisted FirebaseAuth user session on startup.
+ * Keeps offline sessions intact unless Firebase explicitly reports the user/credentials are invalid.
+ */
+suspend fun verifyPersistedSession(auth: FirebaseAuth, user: FirebaseUser): Boolean {
+    return try {
+        user.reload().await()
+        true
+    } catch (e: FirebaseAuthInvalidUserException) {
+        Log.w("Auth", "Persisted user session no longer valid: ${e.message}")
+        auth.signOut()
+        false
+    } catch (e: FirebaseAuthInvalidCredentialsException) {
+        Log.w("Auth", "Persisted credentials no longer valid: ${e.message}")
+        auth.signOut()
+        false
+    } catch (e: Exception) {
+        // Offline or transient network failure: preserve Firebase Auth's persisted login session
+        Log.d("Auth", "Skipping remote reload while checking persisted session: ${e.message}")
+        auth.currentUser != null
+    }
 }
 
 fun attemptAutoSignIn(

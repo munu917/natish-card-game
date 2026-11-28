@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -73,16 +74,40 @@ class LobbyViewModel(
     private val _navigateToRoomId = MutableStateFlow<String?>(null)
     val navigateToRoomId: StateFlow<String?> = _navigateToRoomId.asStateFlow()
 
+    private var signInRecordedForSession = false
+    private var signInSyncInFlight = false
+
     init {
-        ensureProfile()
+        recordSignInSession()
+        viewModelScope.launch {
+            isOnline.drop(1).collect { connected ->
+                if (connected && !signInRecordedForSession && !signInSyncInFlight) {
+                    recordSignInSession()
+                }
+            }
+        }
     }
 
-    fun ensureProfile() {
+    fun recordSignInSession() {
+        if (signInRecordedForSession || signInSyncInFlight) return
+        signInSyncInFlight = true
         viewModelScope.launch {
-            repository.ensureUserProfile(defaultDisplayName, 0)
-                .onFailure { err ->
-                    _errorMessage.value = err.localizedMessage ?: "Unable to initialize player profile."
-                }
+            try {
+                repository.recordSignInSession(defaultDisplayName, 0)
+                    .onSuccess {
+                        signInRecordedForSession = true
+                    }
+                    .onFailure { err ->
+                        val fsError = generateSequence(err) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fsError?.code != FirebaseFirestoreException.Code.UNAVAILABLE) {
+                            _errorMessage.value = err.localizedMessage ?: "Unable to initialize player profile."
+                        }
+                    }
+            } finally {
+                signInSyncInFlight = false
+            }
         }
     }
 

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -40,11 +41,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.RotateLeft
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -68,25 +72,29 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -94,10 +102,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.audio.AudioSettings
+import com.example.audio.AudioSettingsStore
+import com.example.audio.GameAudioEventTracker
+import com.example.audio.GameAudioManager
+import com.example.audio.GameSoundEffect
 import com.example.data.model.CardSuit
 import com.example.data.model.GameRoom
 import com.example.data.model.PlayingCard
@@ -111,12 +127,8 @@ import com.example.game.CourtPieceEngine
 import com.example.game.CourtPieceGameState
 import com.example.game.GamePhase
 import com.example.game.TrumpOption
-import com.example.ui.components.MiniCardBackFan
-import com.example.ui.components.PlayingCardBack
 import com.example.ui.components.PlayingCardFront
-import com.example.ui.components.RoyalAvatarBadge
 import com.example.ui.components.SeatVoiceIndicator
-import com.example.ui.components.SuitBadgeChip
 import com.example.ui.components.VoiceChatControlPill
 import com.example.ui.theme.CreamText
 import com.example.ui.theme.EmeraldAbyss
@@ -135,8 +147,85 @@ import com.example.ui.theme.TeamAGold
 import com.example.ui.theme.TeamBSilver
 import com.example.ui.viewmodel.OfflineGameViewModel
 import com.example.ui.viewmodel.RoomViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+@Stable
+private class TableAudioController(
+    val settings: AudioSettings,
+    val playSfx: (GameSoundEffect) -> Unit,
+    val setMusicEnabled: (Boolean) -> Unit,
+    val setMusicVolume: (Float) -> Unit,
+    val setSfxEnabled: (Boolean) -> Unit,
+    val setSfxVolume: (Float) -> Unit,
+    val stopGameplayAudio: () -> Unit
+)
+
+@Composable
+private fun rememberTableAudioController(
+    gameState: CourtPieceGameState?,
+    mySeatIndex: Int,
+    isGameplayActive: Boolean
+): TableAudioController {
+    val context = LocalContext.current
+    val settingsStore = remember(context) { AudioSettingsStore(context) }
+    val audioManager = remember(context) { GameAudioManager(context) }
+    val eventTracker = remember { GameAudioEventTracker() }
+    val audioSettings by settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = AudioSettings())
+    val coroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(audioSettings) {
+        audioManager.updateSettings(audioSettings)
+    }
+
+    LaunchedEffect(isGameplayActive) {
+        audioManager.setGameplayActive(isGameplayActive)
+    }
+
+    LaunchedEffect(gameState, mySeatIndex) {
+        val current = gameState ?: return@LaunchedEffect
+        val events = eventTracker.onStateChanged(current, mySeatIndex)
+        events.forEachIndexed { index, effect ->
+            if (index > 0) delay(130L)
+            audioManager.playSfx(effect)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, audioManager) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> audioManager.setLifecyclePaused(true)
+                Lifecycle.Event.ON_RESUME -> audioManager.setLifecyclePaused(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(audioManager) {
+        onDispose {
+            audioManager.release()
+        }
+    }
+
+    return remember(audioSettings, audioManager, settingsStore, coroutineScope) {
+        TableAudioController(
+            settings = audioSettings,
+            playSfx = { audioManager.playSfx(it) },
+            setMusicEnabled = { enabled -> coroutineScope.launch { settingsStore.setMusicEnabled(enabled) } },
+            setMusicVolume = { volume -> coroutineScope.launch { settingsStore.setMusicVolume(volume) } },
+            setSfxEnabled = { enabled -> coroutineScope.launch { settingsStore.setSfxEnabled(enabled) } },
+            setSfxVolume = { volume -> coroutineScope.launch { settingsStore.setSfxVolume(volume) } },
+            stopGameplayAudio = { audioManager.setGameplayActive(false) }
+        )
+    }
+}
 
 @Composable
 fun GameTableScreen(
@@ -160,8 +249,19 @@ fun GameTableScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showRulebookDialog by remember { mutableStateOf(false) }
     var showScoreboardDialog by remember { mutableStateOf(false) }
+    var showAudioSettingsDialog by remember { mutableStateOf(false) }
+
+    val onlineRoom = (roomState as? UiState.Success)?.data
+    val onlineSeatIndex = onlineRoom?.seats?.firstOrNull { it.uid == viewModel.currentUserId }?.seatIndex ?: 0
+    val isGameplayActive = onlineRoom != null && gameState != null
+    val audioController = rememberTableAudioController(
+        gameState = gameState,
+        mySeatIndex = onlineSeatIndex,
+        isGameplayActive = isGameplayActive
+    )
 
     val exitTable: () -> Unit = {
+        audioController.stopGameplayAudio()
         viewModel.stopMicrophone(publishState = true)
         onNavigateBackToLobby()
     }
@@ -171,7 +271,10 @@ fun GameTableScreen(
     }
 
     LaunchedEffect(didLeaveRoom) {
-        if (didLeaveRoom) onNavigateBackToLobby()
+        if (didLeaveRoom) {
+            audioController.stopGameplayAudio()
+            onNavigateBackToLobby()
+        }
     }
 
     LaunchedEffect(statusBanner) {
@@ -206,7 +309,7 @@ fun GameTableScreen(
                     ) {
                         Text(text = state.message, color = CreamText)
                         Spacer(modifier = Modifier.height(12.dp))
-                        Button(onClick = onNavigateBackToLobby) {
+                        Button(onClick = exitTable) {
                             Text("Back to Lobby")
                         }
                     }
@@ -222,7 +325,7 @@ fun GameTableScreen(
                         ) {
                             Text("Table closed.", color = CreamText)
                             Spacer(modifier = Modifier.height(12.dp))
-                            Button(onClick = onNavigateBackToLobby) { Text("Back to Lobby") }
+                            Button(onClick = exitTable) { Text("Back to Lobby") }
                         }
                     } else if (activeGameState == null) {
                         CircularProgressIndicator(color = GoldRoyal)
@@ -265,10 +368,17 @@ fun GameTableScreen(
                                     onPermissionDenied = { viewModel.onVoicePermissionDenied() }
                                 )
                             },
+                            isAudioMuted = !audioController.settings.musicEnabled && !audioController.settings.sfxEnabled,
                             onBack = exitTable,
+                            onOpenAudioSettings = { showAudioSettingsDialog = true },
                             onOpenRulebook = { showRulebookDialog = true },
                             onOpenScoreboard = { showScoreboardDialog = true },
-                            onSelectCard = { viewModel.selectCard(it) },
+                            onSelectCard = { cardId ->
+                                if (selectedCardId != cardId) {
+                                    audioController.playSfx(GameSoundEffect.CARD_SELECT)
+                                }
+                                viewModel.selectCard(cardId)
+                            },
                             onPlaySelectedCard = { viewModel.playCard(it) },
                             onSubmitBid = { viewModel.submitBid(it) },
                             onSelectTrump = { viewModel.selectNormalTrump(it) },
@@ -289,6 +399,17 @@ fun GameTableScreen(
                 }
             }
         }
+    }
+
+    if (showAudioSettingsDialog) {
+        AudioSettingsDialog(
+            settings = audioController.settings,
+            onToggleMusic = audioController.setMusicEnabled,
+            onChangeMusicVolume = audioController.setMusicVolume,
+            onToggleSfx = audioController.setSfxEnabled,
+            onChangeSfxVolume = audioController.setSfxVolume,
+            onDismiss = { showAudioSettingsDialog = false }
+        )
     }
 
     if (showRulebookDialog) {
@@ -323,9 +444,21 @@ fun OfflineGameTableScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showRulebookDialog by remember { mutableStateOf(false) }
     var showScoreboardDialog by remember { mutableStateOf(false) }
+    var showAudioSettingsDialog by remember { mutableStateOf(false) }
+
+    val audioController = rememberTableAudioController(
+        gameState = gameState,
+        mySeatIndex = OfflineGameViewModel.HUMAN_SEAT_INDEX,
+        isGameplayActive = true
+    )
+
+    val exitOfflineGame: () -> Unit = {
+        audioController.stopGameplayAudio()
+        onNavigateBack()
+    }
 
     BackHandler {
-        onNavigateBack()
+        exitOfflineGame()
     }
 
     LaunchedEffect(statusBanner) {
@@ -364,10 +497,17 @@ fun OfflineGameTableScreen(
                 isActionLoading = false,
                 isBotThinking = isBotThinking,
                 selectedCardId = selectedCardId,
-                onBack = onNavigateBack,
+                isAudioMuted = !audioController.settings.musicEnabled && !audioController.settings.sfxEnabled,
+                onBack = exitOfflineGame,
+                onOpenAudioSettings = { showAudioSettingsDialog = true },
                 onOpenRulebook = { showRulebookDialog = true },
                 onOpenScoreboard = { showScoreboardDialog = true },
-                onSelectCard = { offlineViewModel.selectCard(it) },
+                onSelectCard = { cardId ->
+                    if (selectedCardId != cardId) {
+                        audioController.playSfx(GameSoundEffect.CARD_SELECT)
+                    }
+                    offlineViewModel.selectCard(cardId)
+                },
                 onPlaySelectedCard = { offlineViewModel.playCard(it) },
                 onSubmitBid = { offlineViewModel.submitBid(it) },
                 onSelectTrump = { offlineViewModel.selectTrump(it) },
@@ -387,9 +527,24 @@ fun OfflineGameTableScreen(
         )
     }
 
+    if (showAudioSettingsDialog) {
+        AudioSettingsDialog(
+            settings = audioController.settings,
+            onToggleMusic = audioController.setMusicEnabled,
+            onChangeMusicVolume = audioController.setMusicVolume,
+            onToggleSfx = audioController.setSfxEnabled,
+            onChangeSfxVolume = audioController.setSfxVolume,
+            onDismiss = { showAudioSettingsDialog = false }
+        )
+    }
+
     if (showRulebookDialog) {
         RulebookReferenceDialog(onDismiss = { showRulebookDialog = false })
     }
+}
+
+private val OvalTableShape = GenericShape { size, _ ->
+    addOval(Rect(0f, 0f, size.width, size.height))
 }
 
 @Composable
@@ -411,7 +566,9 @@ private fun PlayableCourtPieceTableContent(
     localSpeaking: Boolean = false,
     mutedPeerUids: Set<String> = emptySet(),
     voiceHudSlot: (@Composable () -> Unit)? = null,
+    isAudioMuted: Boolean = false,
     onBack: () -> Unit,
+    onOpenAudioSettings: (() -> Unit)? = null,
     onOpenRulebook: () -> Unit,
     onOpenScoreboard: () -> Unit,
     onSelectCard: (String) -> Unit,
@@ -428,123 +585,62 @@ private fun PlayableCourtPieceTableContent(
     val selectedCard = myCards.firstOrNull { it.id == selectedCardId }
     val isMyTurn = gameState.currentTurnSeatIndex == mySeatIndex
     val canRevealTrumpNow = !isDealingTransition && CourtPieceEngine.canRevealTrump(gameState, mySeatIndex)
-    val legalCards = remember(gameState, mySeatIndex) {
-        if (gameState.phase == GamePhase.TRICK_PLAYING && isMyTurn) {
-            CourtPieceEngine.legalCardsToPlay(gameState, mySeatIndex)
-        } else {
-            emptyList()
-        }
-    }
 
-    Row(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .widthIn(max = 1160.dp)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .widthIn(max = 1200.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        // Primary Left-Center Playfield: Top Dual Scoreboard HUD + Felt Table + Bottom Hand
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+        val rightRailWidth = (maxWidth * 0.16f).coerceIn(114.dp, 128.dp)
+        val handTrayHeight = (maxHeight * 0.255f).coerceIn(82.dp, 102.dp)
+
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Top Landscape HUD Row
-            Row(
+            // Main Left-Center Arena: Minimal Top Bar + Large Hero Oval Table + Clean Bottom Hand
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("table_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Return",
-                            tint = GoldChampagne
-                        )
-                    }
+                MinimalTableTopBar(
+                    gameState = gameState,
+                    tableTag = tableTag,
+                    isOfflineMode = isOfflineMode,
+                    isOnline = isOnline,
+                    voiceHudSlot = voiceHudSlot,
+                    isAudioMuted = isAudioMuted,
+                    onBack = onBack,
+                    onOpenAudioSettings = onOpenAudioSettings,
+                    onOpenScoreboard = onOpenScoreboard,
+                    onOpenRulebook = onOpenRulebook
+                )
 
-                    DualScoreboardPill(
-                        gameState = gameState,
-                        tableTag = tableTag,
-                        isOfflineMode = isOfflineMode,
-                        isOnline = isOnline,
-                        onClick = onOpenScoreboard
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    voiceHudSlot?.invoke()
-
-                    ContractBadgeChip(gameState = gameState)
-
-                    IconButton(
-                        onClick = onOpenScoreboard,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("scoreboard_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.EmojiEvents,
-                            contentDescription = "Open Scoreboard",
-                            tint = GoldChampagne
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onOpenRulebook,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("rulebook_info_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AutoStories,
-                            contentDescription = "Open Court Piece Rules",
-                            tint = GoldChampagne
-                        )
-                    }
-                }
-            }
-
-            // Reconnection Banner when internet drops during online match
-            AnimatedVisibility(
-                visible = !isOfflineMode && !isOnline,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = StatusReconnecting.copy(alpha = 0.18f),
-                    border = BorderStroke(1.dp, StatusReconnecting),
-                    modifier = Modifier.fillMaxWidth()
+                // Slim Reconnection Alert
+                AnimatedVisibility(
+                    visible = !isOfflineMode && !isOnline,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(StatusReconnecting.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.WifiOff,
                             contentDescription = "Offline",
                             tint = StatusReconnecting,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = "Connection dropped — Reconnecting automatically. Seat & private hand preserved.",
+                            text = "Reconnecting automatically — seat & hand preserved.",
                             style = MaterialTheme.typography.labelSmall,
                             color = CreamText,
                             maxLines = 1,
@@ -552,77 +648,78 @@ private fun PlayableCourtPieceTableContent(
                         )
                     }
                 }
-            }
 
-            // Felt Arena + Phase Floating Controls
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                PlayableTableArena(
-                    gameState = gameState,
-                    mySeatIndex = mySeatIndex,
-                    connectionStates = connectionStates,
-                    isBotThinking = isBotThinking,
-                    localUid = localUid,
-                    voiceStreams = voiceStreams,
-                    localMicEnabled = localMicEnabled,
-                    localSpeaking = localSpeaking,
-                    mutedPeerUids = mutedPeerUids
-                )
-
-                // Auction Action Bar floats cleanly near top-center so first 5 cards at bottom remain visible
-                if (gameState.phase == GamePhase.NORMAL_AUCTION && !isDealingTransition) {
-                    AuctionFloatingBar(
+                // Hero Central Oval Playing Table
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    PlayableTableArena(
                         gameState = gameState,
-                        isMyTurn = isMyTurn,
-                        isActionLoading = isActionLoading,
-                        onSubmitBid = onSubmitBid,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = 12.dp)
+                        mySeatIndex = mySeatIndex,
+                        connectionStates = connectionStates,
+                        isBotThinking = isBotThinking,
+                        localUid = localUid,
+                        voiceStreams = voiceStreams,
+                        localMicEnabled = localMicEnabled,
+                        localSpeaking = localSpeaking,
+                        mutedPeerUids = mutedPeerUids
                     )
-                } else if (gameState.phase == GamePhase.NARESH_COURT_DECISION && gameState.jokerHolderSeatIndex != mySeatIndex) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = EmeraldAbyss.copy(alpha = 0.9f),
-                        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.65f)),
-                        modifier = Modifier.align(Alignment.Center)
-                    ) {
-                        Text(
-                            text = "All 8 cards dealt • Joker holder choosing Naresh Court or Pass...",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = GoldChampagne,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+
+                    if (gameState.phase == GamePhase.NORMAL_AUCTION && !isDealingTransition) {
+                        AuctionFloatingBar(
+                            gameState = gameState,
+                            isMyTurn = isMyTurn,
+                            isActionLoading = isActionLoading,
+                            onSubmitBid = onSubmitBid,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 12.dp)
                         )
+                    } else if (gameState.phase == GamePhase.NARESH_COURT_DECISION && gameState.jokerHolderSeatIndex != mySeatIndex) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = EmeraldAbyss.copy(alpha = 0.88f),
+                            border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.5f)),
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            Text(
+                                text = "Joker holder deciding Naresh Court...",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = GoldChampagne,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+                        }
                     }
                 }
+
+                // Bottom Open Player Hand
+                PlayableBottomHandTray(
+                    myCards = myCards,
+                    selectedCardId = selectedCardId,
+                    onSelectCard = onSelectCard,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(handTrayHeight)
+                )
             }
 
-            // Bottom Private Arched Hand Strip
-            PlayableBottomHandTray(
+            // Narrow Minimal Right Information Panel
+            PlayableRightControlRail(
                 gameState = gameState,
                 mySeatIndex = mySeatIndex,
-                myCards = myCards,
-                legalCount = legalCards.size,
-                selectedCardId = selectedCardId,
-                onSelectCard = onSelectCard
+                selectedCard = selectedCard,
+                isMyTurn = isMyTurn && !isDealingTransition,
+                canRevealTrump = canRevealTrumpNow,
+                isActionLoading = isActionLoading,
+                onRevealTrump = onRevealTrump,
+                onPlaySelectedCard = onPlaySelectedCard,
+                modifier = Modifier
+                    .width(rightRailWidth)
+                    .fillMaxHeight()
             )
         }
-
-        // Right Thumb Control Rail (Trump Slot, Trick Counter, Reveal Trump, Play Card CTA)
-        PlayableRightControlRail(
-            gameState = gameState,
-            mySeatIndex = mySeatIndex,
-            selectedCard = selectedCard,
-            isMyTurn = isMyTurn && !isDealingTransition,
-            canRevealTrump = canRevealTrumpNow,
-            isActionLoading = isActionLoading,
-            onRevealTrump = onRevealTrump,
-            onPlaySelectedCard = onPlaySelectedCard,
-            onOpenRulebook = onOpenRulebook
-        )
     }
 
     // Modal overlays scoped strictly to their authorized player & phase
@@ -669,6 +766,114 @@ private fun PlayableCourtPieceTableContent(
 }
 
 @Composable
+private fun MinimalTableTopBar(
+    gameState: CourtPieceGameState,
+    tableTag: String,
+    isOfflineMode: Boolean,
+    isOnline: Boolean,
+    voiceHudSlot: (@Composable () -> Unit)? = null,
+    trailingControlSlot: (@Composable () -> Unit)? = null,
+    isAudioMuted: Boolean = false,
+    onBack: () -> Unit,
+    onOpenAudioSettings: (() -> Unit)? = null,
+    onOpenScoreboard: () -> Unit,
+    onOpenRulebook: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("table_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Return",
+                    tint = GoldChampagne.copy(alpha = 0.9f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            DualScoreboardPill(
+                gameState = gameState,
+                tableTag = tableTag,
+                isOfflineMode = isOfflineMode,
+                isOnline = isOnline,
+                onClick = onOpenScoreboard
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            ContractCompactLabel(
+                gameState = gameState,
+                modifier = Modifier.widthIn(max = 110.dp)
+            )
+
+            trailingControlSlot?.invoke()
+            voiceHudSlot?.invoke()
+
+            if (onOpenAudioSettings != null) {
+                IconButton(
+                    onClick = onOpenAudioSettings,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("audio_settings_button")
+                ) {
+                    Icon(
+                        imageVector = if (isAudioMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Music and sound settings",
+                        tint = if (isAudioMuted) MutedSage else GoldChampagne.copy(alpha = 0.85f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onOpenScoreboard,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("scoreboard_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.EmojiEvents,
+                    contentDescription = "Open Scoreboard",
+                    tint = GoldChampagne.copy(alpha = 0.85f),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onOpenRulebook,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("rulebook_info_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AutoStories,
+                    contentDescription = "Open Court Piece Rules",
+                    tint = GoldChampagne.copy(alpha = 0.85f),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DualScoreboardPill(
     gameState: CourtPieceGameState,
     tableTag: String,
@@ -676,82 +881,75 @@ private fun DualScoreboardPill(
     isOnline: Boolean,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = EmeraldCardSurface,
-        border = BorderStroke(1.2.dp, GoldRoyal.copy(alpha = 0.72f)),
+    Row(
         modifier = Modifier
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(50))
+            .background(EmeraldDeep.copy(alpha = 0.55f))
             .clickable(onClick = onClick)
-            .testTag("dual_scoreboard_pill")
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("dual_scoreboard_pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Text(
-                text = "$tableTag • ${gameState.playerCount}P",
-                style = MaterialTheme.typography.labelSmall,
-                color = GoldRoyal,
-                fontWeight = FontWeight.Bold
-            )
+        Icon(
+            imageVector = when {
+                isOfflineMode -> Icons.Filled.SmartToy
+                isOnline -> Icons.Filled.Wifi
+                else -> Icons.Filled.WifiOff
+            },
+            contentDescription = if (isOfflineMode) "Offline vs AI" else if (isOnline) "Online" else "Reconnecting",
+            tint = if (isOnline || isOfflineMode) StatusOnline else StatusReconnecting,
+            modifier = Modifier.size(13.dp)
+        )
 
-            Text(text = "|", color = EmeraldBorder)
+        Text(
+            text = "$tableTag · ${gameState.playerCount}P",
+            style = MaterialTheme.typography.labelSmall,
+            color = MutedSage,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
 
-            // Normal Penalties (/ 52)
-            Text(
-                text = "NORM A ${gameState.normalPenaltyA}–${gameState.normalPenaltyB} B",
-                style = MaterialTheme.typography.labelSmall,
-                color = CreamText,
-                fontWeight = FontWeight.Bold
-            )
+        Text(
+            text = "A ${gameState.normalPenaltyA}–${gameState.normalPenaltyB} B",
+            style = MaterialTheme.typography.labelSmall,
+            color = CreamText,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
 
-            Text(text = "|", color = EmeraldBorder)
-
-            // Court Penalties
-            Text(
-                text = "CRT A ${gameState.courtPenaltyA}–${gameState.courtPenaltyB} B",
-                style = MaterialTheme.typography.labelSmall,
-                color = GoldChampagne,
-                fontWeight = FontWeight.Bold
-            )
-
-            Icon(
-                imageVector = when {
-                    isOfflineMode -> Icons.Filled.SmartToy
-                    isOnline -> Icons.Filled.Wifi
-                    else -> Icons.Filled.WifiOff
-                },
-                contentDescription = if (isOfflineMode) "Offline vs AI" else if (isOnline) "Online" else "Reconnecting",
-                tint = if (isOnline || isOfflineMode) StatusOnline else StatusReconnecting,
-                modifier = Modifier.size(14.dp)
-            )
-        }
+        Text(
+            text = "Crt ${gameState.courtPenaltyA}–${gameState.courtPenaltyB}",
+            style = MaterialTheme.typography.labelSmall,
+            color = GoldChampagne,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 
 @Composable
-private fun ContractBadgeChip(gameState: CourtPieceGameState) {
+private fun ContractCompactLabel(
+    gameState: CourtPieceGameState,
+    modifier: Modifier = Modifier
+) {
     val label = when {
-        gameState.isNareshCourt -> "NARESH COURT (8)"
-        gameState.finalBid != null -> "BID ${gameState.finalBid.label} (${CourtPieceEngine.seatCode(gameState.bidderSeatIndex, gameState.playerCount)})"
-        gameState.highestBid != null -> "HIGH ${gameState.highestBid.label}"
-        else -> "HAND #${gameState.handNumber}"
+        gameState.isNareshCourt -> "Naresh Court"
+        gameState.finalBid != null ->
+            "Bid ${gameState.finalBid.label} · ${CourtPieceEngine.seatCode(gameState.bidderSeatIndex, gameState.playerCount)}"
+        gameState.highestBid != null -> "High ${gameState.highestBid.label}"
+        else -> "Hand #${gameState.handNumber}"
     }
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = EmeraldFelt,
-        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.5f))
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = GoldChampagne,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
-    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = GoldChampagne.copy(alpha = 0.9f),
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.padding(horizontal = 4.dp)
+    )
 }
 
 @Composable
@@ -767,86 +965,101 @@ private fun PlayableTableArena(
     mutedPeerUids: Set<String> = emptySet()
 ) {
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .shadow(12.dp, RoundedCornerShape(28.dp))
-            .clip(RoundedCornerShape(28.dp))
-            .background(Brush.verticalGradient(listOf(Color(0xFF1A2820), Color(0xFF0A1610))))
-            .padding(6.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(Brush.radialGradient(listOf(EmeraldFeltBright, EmeraldFelt, EmeraldDeep)))
+        modifier = Modifier.fillMaxSize()
     ) {
         val wPx = constraints.maxWidth.toFloat()
         val hPx = constraints.maxHeight.toFloat()
 
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val stripeStep = 14.dp.toPx()
-            var yPos = 0f
-            while (yPos < size.height) {
-                drawLine(
-                    color = Color.White.copy(alpha = 0.018f),
-                    start = Offset(0f, yPos),
-                    end = Offset(size.width, yPos),
-                    strokeWidth = 1.dp.toPx()
-                )
-                yPos += stripeStep
-            }
+        // Spacious Central Oval Felt Table
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 10.dp)
+                .shadow(14.dp, OvalTableShape, ambientColor = Color.Black, spotColor = Color.Black)
+                .clip(OvalTableShape)
+                .background(Brush.radialGradient(listOf(EmeraldFeltBright, EmeraldFelt, EmeraldDeep)))
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                // Subtle woven felt texture
+                val stripeStep = 14.dp.toPx()
+                var yPos = 0f
+                while (yPos < size.height) {
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.015f),
+                        start = Offset(0f, yPos),
+                        end = Offset(size.width, yPos),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                    yPos += stripeStep
+                }
 
-            val inset1 = 5.dp.toPx()
-            val inset2 = 10.dp.toPx()
-            drawRoundRect(
-                brush = Brush.linearGradient(listOf(GoldRoyal, GoldChampagne, GoldAntique, GoldRoyal)),
-                topLeft = Offset(inset1, inset1),
-                size = Size(size.width - inset1 * 2, size.height - inset1 * 2),
-                cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
-                style = Stroke(width = 1.8.dp.toPx())
-            )
-            drawRoundRect(
-                color = GoldRoyal.copy(alpha = 0.32f),
-                topLeft = Offset(inset2, inset2),
-                size = Size(size.width - inset2 * 2, size.height - inset2 * 2),
-                cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
-                style = Stroke(width = 0.9.dp.toPx())
-            )
-
-            val ringRadius = minOf(size.width, size.height) * 0.25f
-            drawCircle(
-                color = GoldRoyal.copy(alpha = 0.24f),
-                radius = ringRadius,
-                style = Stroke(
-                    width = 1.4.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
+                // Subtle outer & inner gold rim along the oval
+                val outerPad = 2.dp.toPx()
+                drawOval(
+                    brush = Brush.linearGradient(
+                        listOf(
+                            GoldRoyal.copy(alpha = 0.78f),
+                            GoldChampagne.copy(alpha = 0.9f),
+                            GoldAntique.copy(alpha = 0.78f)
+                        )
+                    ),
+                    topLeft = Offset(outerPad, outerPad),
+                    size = Size(size.width - outerPad * 2, size.height - outerPad * 2),
+                    style = Stroke(width = 1.4.dp.toPx())
                 )
-            )
-            val tip = Offset(center.x + ringRadius, center.y - 5.dp.toPx())
-            val arrow = Path().apply {
-                moveTo(tip.x, tip.y)
-                lineTo(tip.x - 5.dp.toPx(), tip.y + 8.dp.toPx())
-                lineTo(tip.x + 5.dp.toPx(), tip.y + 8.dp.toPx())
-                close()
+
+                val innerPad = 9.dp.toPx()
+                drawOval(
+                    color = GoldRoyal.copy(alpha = 0.24f),
+                    topLeft = Offset(innerPad, innerPad),
+                    size = Size(size.width - innerPad * 2, size.height - innerPad * 2),
+                    style = Stroke(width = 0.8.dp.toPx())
+                )
+
+                // Quiet center anticlockwise trick ring
+                val ringRadius = minOf(size.width, size.height) * 0.24f
+                drawCircle(
+                    color = GoldRoyal.copy(alpha = 0.16f),
+                    radius = ringRadius,
+                    style = Stroke(
+                        width = 1.1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 9f))
+                    )
+                )
+                val tip = Offset(center.x + ringRadius, center.y - 4.dp.toPx())
+                val arrow = Path().apply {
+                    moveTo(tip.x, tip.y)
+                    lineTo(tip.x - 4.dp.toPx(), tip.y + 7.dp.toPx())
+                    lineTo(tip.x + 4.dp.toPx(), tip.y + 7.dp.toPx())
+                    close()
+                }
+                drawPath(arrow, GoldChampagne.copy(alpha = 0.35f))
             }
-            drawPath(arrow, GoldChampagne.copy(alpha = 0.55f))
         }
 
         val anchors = if (gameState.playerCount == 6) {
             listOf(
-                0.50f to 0.88f,
-                0.86f to 0.74f,
-                0.86f to 0.23f,
-                0.50f to 0.12f,
-                0.14f to 0.23f,
-                0.14f to 0.74f
+                0.50f to 0.92f,
+                0.865f to 0.72f,
+                0.855f to 0.23f,
+                0.50f to 0.085f,
+                0.145f to 0.23f,
+                0.135f to 0.72f
             )
         } else {
             listOf(
-                0.50f to 0.88f,
-                0.87f to 0.50f,
-                0.50f to 0.12f,
-                0.13f to 0.50f
+                0.50f to 0.92f,
+                0.89f to 0.50f,
+                0.50f to 0.085f,
+                0.11f to 0.50f
             )
         }
 
-        // Spatial Center Trick Display + Live Status Hint
+        // Played Cards in the Center of the Oval
+        val trickCardW = (maxHeight * 0.195f).coerceIn(36.dp, 50.dp)
+        val trickCardH = trickCardW * 1.42f
+        val centerRadiusXDp = (maxWidth * 0.15f).coerceIn(38.dp, 92.dp)
+        val centerRadiusYDp = (maxHeight * 0.14f).coerceIn(20.dp, 46.dp)
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
@@ -859,51 +1072,47 @@ private fun PlayableTableArena(
                     ) {
                         gameState.lastTrickWinnerSeatIndex?.let { winnerIdx ->
                             val winnerCode = CourtPieceEngine.seatCode(winnerIdx, gameState.playerCount)
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = EmeraldAbyss.copy(alpha = 0.78f),
-                                border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.4f))
-                            ) {
-                                Text(
-                                    text = "Last trick won by $winnerCode",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = GoldChampagne,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
+                            Text(
+                                text = "Last won by $winnerCode",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GoldChampagne.copy(alpha = 0.8f),
+                                fontSize = 10.sp
+                            )
                         }
                         Text(
                             text = "TRICK ${gameState.totalTricksPlayed + 1} OF 8",
                             style = MaterialTheme.typography.labelMedium,
                             color = GoldChampagne,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
                         )
                         Text(
                             text = if (isBotThinking) "Thinking..." else gameState.statusMessage,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MutedSage,
+                            color = MutedSage.copy(alpha = 0.88f),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 260.dp)
                         )
                     }
                 } else {
-                    val centerRadiusX = (wPx * 0.14f).coerceAtMost(140f)
-                    val centerRadiusY = (hPx * 0.14f).coerceAtMost(72f)
                     gameState.currentTrick.forEachIndexed { orderIdx, trickCard ->
                         key(trickCard.card.id) {
                             val relStep = (trickCard.seatIndex - mySeatIndex + gameState.playerCount) % gameState.playerCount
                             val (ax, ay) = anchors[relStep]
                             val dirX = (ax - 0.5f) * 2f
                             val dirY = (ay - 0.5f) * 2f
-                            val tilt = ((orderIdx % 3) - 1) * 4f
+                            val tilt = ((orderIdx % 3) - 1) * 3.2f
                             TrickSlotCard(
                                 trickCard = trickCard,
                                 teamIndex = trickCard.seatIndex % 2,
                                 tiltDegrees = tilt,
+                                cardWidth = trickCardW,
+                                cardHeight = trickCardH,
                                 modifier = Modifier.offset {
                                     IntOffset(
-                                        x = (dirX * centerRadiusX).roundToInt(),
-                                        y = (dirY * centerRadiusY).roundToInt()
+                                        x = (dirX * centerRadiusXDp.toPx()).roundToInt(),
+                                        y = (dirY * centerRadiusYDp.toPx()).roundToInt()
                                     )
                                 }
                             )
@@ -913,7 +1122,12 @@ private fun PlayableTableArena(
             }
         }
 
-        // Render Players Around the Perimeter
+        // Players Arranged Naturally Around the Oval Rim
+        val oppPodW = (maxWidth * if (gameState.playerCount == 6) 0.205f else 0.22f).coerceIn(90.dp, 124.dp)
+        val oppPodH = (maxHeight * 0.18f).coerceIn(34.dp, 44.dp)
+        val youPodW = (maxWidth * 0.28f).coerceIn(136.dp, 182.dp)
+        val youPodH = 26.dp
+
         for (seatIdx in 0 until gameState.playerCount) {
             val relativeStep = (seatIdx - mySeatIndex + gameState.playerCount) % gameState.playerCount
             val (ax, ay) = anchors[relativeStep]
@@ -924,8 +1138,8 @@ private fun PlayableTableArena(
             val isYou = seatIdx == mySeatIndex
             val handSize = gameState.handForSeat(seatIdx).size
             val seatWithCount = seat?.copy(handCount = handSize)
-            val podW = if (isYou) 186.dp else 134.dp
-            val podH = if (isYou) 36.dp else 64.dp
+            val podW = if (isYou) youPodW else oppPodW
+            val podH = if (isYou) youPodH else oppPodH
 
             val roleBadge = when {
                 gameState.phase == GamePhase.NORMAL_AUCTION && seatIdx in gameState.passedAuctionSeats -> "PASS"
@@ -1009,60 +1223,68 @@ private fun PlayableSeatPod(
         )
         pulse
     } else {
-        0.7f
+        0.55f
     }
 
     val borderColor = when {
         isTurn -> GoldChampagne.copy(alpha = turnAlpha)
         isTalkingHighlight -> StatusOnline
-        else -> teamColor.copy(alpha = 0.65f)
+        else -> teamColor.copy(alpha = 0.4f)
     }
 
+    val podShape = if (isYou) RoundedCornerShape(50) else RoundedCornerShape(12.dp)
     Surface(
-        shape = RoundedCornerShape(13.dp),
-        color = EmeraldAbyss.copy(alpha = 0.91f),
-        border = BorderStroke(if (isTurn || isTalkingHighlight) 2.dp else 1.dp, borderColor),
+        shape = podShape,
+        color = EmeraldAbyss.copy(alpha = 0.84f),
+        border = BorderStroke(if (isTurn || isTalkingHighlight) 1.6.dp else 0.8.dp, borderColor),
         modifier = Modifier
             .fillMaxSize()
-            .shadow(if (isTurn) 10.dp else 3.dp, RoundedCornerShape(13.dp), spotColor = GoldRoyal)
+            .shadow(if (isTurn) 8.dp else 2.dp, podShape, spotColor = GoldRoyal)
             .testTag("seat_pod_$seatIndex")
     ) {
         val online = connectionState == "ONLINE"
         if (isYou) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp),
+                modifier = Modifier.padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(if (online) StatusOnline else StatusReconnecting)
                 )
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = if (isTurn) "YOU ($seatCode) • TURN" else "YOU ($seatCode)",
                     style = MaterialTheme.typography.labelSmall,
-                    color = GoldChampagne,
+                    color = if (isTurn) GoldChampagne else CreamText,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
+                Spacer(modifier = Modifier.width(5.dp))
                 TeamBadgeChip(label = if (teamIndex == 0) "A" else "B", color = teamColor)
                 if (isDealer) {
+                    Spacer(modifier = Modifier.width(3.dp))
                     TeamBadgeChip(label = "D", color = GoldRoyal)
                 }
                 if (roleBadge != null && roleBadge != "D") {
+                    Spacer(modifier = Modifier.width(3.dp))
                     TeamBadgeChip(label = roleBadge, color = StatusOnline)
                 }
-                SeatVoiceIndicator(
-                    micEnabled = micEnabled,
-                    speaking = speaking,
-                    isLocallyMuted = isLocallyMuted
-                )
+                if (micEnabled || isLocallyMuted) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    SeatVoiceIndicator(
+                        micEnabled = micEnabled,
+                        speaking = speaking,
+                        isLocallyMuted = isLocallyMuted
+                    )
+                }
             }
         } else {
             Column(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceEvenly
             ) {
@@ -1070,11 +1292,6 @@ private fun PlayableSeatPod(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    RoyalAvatarBadge(
-                        avatarIndex = seat?.avatarIndex ?: seatIndex,
-                        teamIndex = teamIndex,
-                        size = 19.dp
-                    )
                     Box(
                         modifier = Modifier
                             .size(6.dp)
@@ -1084,7 +1301,7 @@ private fun PlayableSeatPod(
                     Text(
                         text = seat?.displayName?.ifBlank { seatCode } ?: seatCode,
                         style = MaterialTheme.typography.labelSmall,
-                        color = CreamText,
+                        color = if (isTurn) GoldChampagne else CreamText,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1095,22 +1312,32 @@ private fun PlayableSeatPod(
                         speaking = speaking,
                         isLocallyMuted = isLocallyMuted
                     )
-                    TeamBadgeChip(label = if (teamIndex == 0) "A" else "B", color = teamColor)
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    TeamBadgeChip(label = if (teamIndex == 0) "A" else "B", color = teamColor)
                     val cardCount = seat?.handCount ?: 0
                     if (cardCount > 0) {
-                        MiniCardBackFan(cardCount = cardCount)
-                        Text(
-                            text = "$cardCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MutedSage,
-                            fontSize = 10.sp
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(1.5.dp),
+                                color = EmeraldCardSurface,
+                                border = BorderStroke(0.7.dp, GoldRoyal.copy(alpha = 0.7f)),
+                                modifier = Modifier.size(width = 7.dp, height = 10.dp)
+                            ) {}
+                            Text(
+                                text = "$cardCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedSage,
+                                fontSize = 10.sp
+                            )
+                        }
                     }
                     if (isDealer && roleBadge != "D") {
                         TeamBadgeChip(label = "D", color = GoldRoyal)
@@ -1129,109 +1356,59 @@ private fun PlayableSeatPod(
 
 @Composable
 private fun PlayableBottomHandTray(
-    gameState: CourtPieceGameState,
-    mySeatIndex: Int,
     myCards: List<PlayingCard>,
-    legalCount: Int,
     selectedCardId: String?,
-    onSelectCard: (String) -> Unit
+    onSelectCard: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val isMyPlayTurn = gameState.phase == GamePhase.TRICK_PLAYING && gameState.currentTurnSeatIndex == mySeatIndex
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = EmeraldCardSurface.copy(alpha = 0.95f),
-        border = BorderStroke(
-            width = if (isMyPlayTurn) 1.6.dp else 1.dp,
-            color = if (isMyPlayTurn) GoldChampagne else GoldRoyal.copy(alpha = 0.55f)
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(106.dp)
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.BottomCenter
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier.width(92.dp),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lock,
-                        contentDescription = "Private hand",
-                        tint = StatusOnline,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "YOUR HAND",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GoldChampagne,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Text(
-                    text = "${myCards.size} cards",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = CreamText
-                )
-                Text(
-                    text = when {
-                        isMyPlayTurn && selectedCardId != null -> "Tap Play ->"
-                        isMyPlayTurn -> "$legalCount legal • Your turn"
-                        gameState.phase == GamePhase.NORMAL_AUCTION -> "First 5 cards"
-                        else -> "Wait turn"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isMyPlayTurn) StatusOnline else MutedSage,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (myCards.isEmpty()) {
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "All cards played this hand.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MutedSage
-                    )
-                }
+        if (myCards.isEmpty()) {
+            Text(
+                text = "All cards played this hand",
+                style = MaterialTheme.typography.labelMedium,
+                color = MutedSage,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        } else {
+            val cardH = (maxHeight - 16.dp).coerceIn(66.dp, 86.dp)
+            val cardW = (cardH * 0.70f).coerceIn(46.dp, 61.dp)
+            val cardCount = myCards.size
+            val usableW = (maxWidth - 16.dp).coerceAtLeast(160.dp)
+            val gapDp = if (cardCount <= 1) {
+                0.dp
             } else {
-                val centerIndex = (myCards.size - 1) / 2f
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(top = 14.dp, bottom = 2.dp, start = 8.dp, end = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy((-10).dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    myCards.forEachIndexed { idx, card ->
-                        val offsetFromCenter = idx - centerIndex
-                        val fanAngle = (offsetFromCenter * 1.5f).coerceIn(-7.5f, 7.5f)
-                        val archDropDp = (abs(offsetFromCenter) * 0.9f).coerceAtMost(6f).dp
-                        PlayingCardFront(
-                            card = card,
-                            width = 58.dp,
-                            height = 82.dp,
-                            selected = card.id == selectedCardId,
-                            liftAmount = (-14).dp,
-                            fanRotation = fanAngle,
-                            onClick = { onSelectCard(card.id) },
-                            modifier = Modifier
-                                .offset(y = archDropDp)
-                                .testTag("hand_card_${card.id}")
-                        )
-                    }
+                val rawGap = (usableW - (cardW * cardCount)) / (cardCount - 1)
+                rawGap.coerceIn((-10).dp, 8.dp)
+            }
+            val centerIndex = (cardCount - 1) / 2f
+
+            Row(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 14.dp, bottom = 2.dp, start = 8.dp, end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(gapDp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                myCards.forEachIndexed { idx, card ->
+                    val offsetFromCenter = idx - centerIndex
+                    val fanAngle = (offsetFromCenter * 1.1f).coerceIn(-4f, 4f)
+                    val archDropDp = (abs(offsetFromCenter) * 0.55f).coerceAtMost(3f).dp
+                    PlayingCardFront(
+                        card = card,
+                        width = cardW,
+                        height = cardH,
+                        selected = card.id == selectedCardId,
+                        liftAmount = (-13).dp,
+                        fanRotation = fanAngle,
+                        onClick = { onSelectCard(card.id) },
+                        modifier = Modifier
+                            .offset(y = archDropDp)
+                            .testTag("hand_card_${card.id}")
+                    )
                 }
             }
         }
@@ -1248,144 +1425,206 @@ private fun PlayableRightControlRail(
     isActionLoading: Boolean,
     onRevealTrump: () -> Unit,
     onPlaySelectedCard: (PlayingCard) -> Unit,
-    onOpenRulebook: () -> Unit
+    modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = EmeraldCardSurface,
-        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.55f)),
-        modifier = Modifier
-            .width(160.dp)
-            .fillMaxHeight()
-    ) {
+    Row(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .padding(vertical = 8.dp)
+                .background(GoldRoyal.copy(alpha = 0.18f))
+        )
+
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(10.dp),
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top Slot: Trump Card State (Hidden, Private Caller Hint, Revealed, or No Trump in NC)
+            // Top: Compact Trump Suit & Reveal Status
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
+                Text(
+                    text = if (gameState.isNareshCourt) "NO TRUMP" else "TRUMP",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MutedSage,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.9.sp
+                )
+
                 when {
                     gameState.isNareshCourt -> {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = EmeraldAbyss,
-                            border = BorderStroke(1.dp, GoldChampagne)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(EmeraldCardSurface),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "NO TRUMP (NC)",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "★",
                                 color = GoldChampagne,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        PlayingCardFront(
-                            card = PlayingCard(id = "NC_JOKER", suit = CardSuit.NONE.name, rank = "JOKER", joker = true),
-                            width = 38.dp,
-                            height = 54.dp
+                        Text(
+                            text = "Naresh Court",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoldChampagne,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                     gameState.trumpRevealed -> {
                         val isJokerTrump = gameState.hiddenTrump == TrumpOption.JOKER
-                        if (isJokerTrump) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = EmeraldAbyss,
-                                border = BorderStroke(1.dp, GoldRoyal)
-                            ) {
-                                Text(
-                                    text = "TRUMP: JOKER",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = GoldChampagne,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                            PlayingCardFront(
-                                card = PlayingCard(id = "TRUMP_JOKER", suit = CardSuit.NONE.name, rank = "JOKER", joker = true),
-                                width = 38.dp,
-                                height = 54.dp
-                            )
-                        } else {
-                            val trumpSuit = gameState.hiddenTrump.suit
-                            SuitBadgeChip(suit = trumpSuit, revealed = true)
-                            PlayingCardFront(
-                                card = PlayingCard(id = "TRUMP_${trumpSuit.name}", suit = trumpSuit.name, rank = "A", joker = false),
-                                width = 38.dp,
-                                height = 54.dp
+                        val suit = gameState.hiddenTrump.suit
+                        val symbol = if (isJokerTrump) "★" else suit.symbol
+                        val symbolColor = when {
+                            isJokerTrump -> GoldChampagne
+                            suit.isRed -> Color(0xFFFF7B7B)
+                            else -> GoldChampagne
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(EmeraldCardSurface),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = symbol,
+                                color = symbolColor,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
+                        Text(
+                            text = if (isJokerTrump) "Joker" else suit.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CreamText,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Revealed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StatusOnline,
+                            fontSize = 10.sp
+                        )
                     }
                     else -> {
-                        SuitBadgeChip(suit = CardSuit.NONE, revealed = false)
-                        PlayingCardBack(width = 38.dp, height = 54.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(EmeraldCardSurface),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Trump hidden",
+                                tint = GoldChampagne.copy(alpha = 0.85f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = "Hidden",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoldChampagne,
+                            fontWeight = FontWeight.SemiBold
+                        )
                         if (mySeatIndex == gameState.bidderSeatIndex && gameState.hiddenTrump != TrumpOption.NONE) {
                             Text(
-                                text = "Secret: ${gameState.hiddenTrump.label}",
+                                text = "You: ${gameState.hiddenTrump.suit.symbol.ifBlank { "★" }} ${gameState.hiddenTrump.label}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StatusOnline,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
 
-            // Middle Rail: Trick Score Card + Reveal Trump Action
+            // Middle: Team Tricks, Target & Reveal Trigger
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = EmeraldDeep,
-                    border = BorderStroke(1.dp, EmeraldBorder),
-                    modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.75f)
+                        .height(1.dp)
+                        .background(GoldRoyal.copy(alpha = 0.16f))
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "TRICKS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MutedSage,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.9.sp
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text("HAND TRICKS", style = MaterialTheme.typography.labelSmall, color = MutedSage, fontSize = 10.sp)
-                        Text(
-                            text = "A ${gameState.teamATricks} – ${gameState.teamBTricks} B",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = CreamText,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        if (gameState.finalBidTarget > 0) {
-                            Text(
-                                text = "Target: ${gameState.finalBidTarget}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = GoldChampagne,
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
+                    Text(
+                        text = "A ${gameState.teamATricks}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TeamAGold,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = ":",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MutedSage
+                    )
+                    Text(
+                        text = "${gameState.teamBTricks} B",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TeamBSilver,
+                        fontWeight = FontWeight.ExtraBold
+                    )
                 }
 
-                Button(
+                if (gameState.finalBidTarget > 0) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (gameState.isNareshCourt) "Target 8 · NC" else "Target ${gameState.finalBidTarget}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GoldChampagne,
+                        fontSize = 10.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
                     onClick = onRevealTrump,
                     enabled = canRevealTrump && !isActionLoading,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = GoldChampagne,
-                        contentColor = EmeraldAbyss,
-                        disabledContainerColor = EmeraldDeep,
+                    border = BorderStroke(
+                        if (canRevealTrump) 1.5.dp else 1.dp,
+                        if (canRevealTrump) GoldRoyal else EmeraldBorder.copy(alpha = 0.45f)
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (canRevealTrump) GoldChampagne else Color.Transparent,
+                        contentColor = if (canRevealTrump) EmeraldAbyss else GoldChampagne,
                         disabledContentColor = MutedSage.copy(alpha = 0.45f)
                     ),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -1393,33 +1632,37 @@ private fun PlayableRightControlRail(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Visibility,
-                        contentDescription = "Reveal hidden trump",
-                        modifier = Modifier.size(16.dp)
+                        contentDescription = if (gameState.trumpRevealed) "Trump already revealed" else "Reveal hidden trump",
+                        modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (gameState.trumpRevealed) "Revealed" else "Reveal",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        text = when {
+                            gameState.trumpRevealed -> "Shown"
+                            canRevealTrump -> "Reveal Trump"
+                            else -> "Reveal"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (canRevealTrump) FontWeight.ExtraBold else FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                OutlinedButton(
-                    onClick = onOpenRulebook,
-                    border = BorderStroke(1.dp, EmeraldBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MutedSage),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("right_rulebook_button")
-                ) {
-                    Text("Rules", style = MaterialTheme.typography.labelSmall)
+                if (canRevealTrump && gameState.ledSuit != CardSuit.NONE) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Void in ${gameState.ledSuit.label} (Optional)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GoldChampagne,
+                        fontSize = 9.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
-            // Bottom Thumb Zone: Play Card CTA
+            // Bottom Thumb Zone: Play Selected Card CTA
             val canPlayNow = gameState.phase == GamePhase.TRICK_PLAYING && isMyTurn && selectedCard != null && !isActionLoading
             if (selectedCard != null) {
                 Button(
@@ -1428,50 +1671,48 @@ private fun PlayableRightControlRail(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = GoldRoyal,
                         contentColor = EmeraldAbyss,
-                        disabledContainerColor = EmeraldDeep,
+                        disabledContainerColor = EmeraldCardSurface,
                         disabledContentColor = MutedSage.copy(alpha = 0.55f)
                     ),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 50.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("play_selected_card_button")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
                         contentDescription = "Play selected card",
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
                     Text(
-                        text = if (selectedCard.joker) "Play Joker" else "Play ${selectedCard.rank}${selectedCard.cardSuit().symbol}",
+                        text = if (selectedCard.joker) "Joker" else "${selectedCard.rank}${selectedCard.cardSuit().symbol}",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1
                     )
                 }
             } else {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = EmeraldDeep,
-                    border = BorderStroke(1.dp, EmeraldBorder),
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 50.dp)
+                        .heightIn(min = 48.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
-                        Text(
-                            text = when {
-                                gameState.phase != GamePhase.TRICK_PLAYING -> gameState.phase.name.replace('_', ' ')
-                                isMyTurn -> "Select Card"
-                                else -> "Wait Turn"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isMyTurn) GoldChampagne else MutedSage,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2
-                        )
-                    }
+                    Text(
+                        text = when {
+                            gameState.phase != GamePhase.TRICK_PLAYING ->
+                                gameState.phase.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+                            isMyTurn -> "Tap a card"
+                            else -> "Wait turn"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isMyTurn) GoldChampagne else MutedSage,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
+                    )
                 }
             }
         }
@@ -1631,221 +1872,242 @@ private fun ShowcaseTableContent(
             teamBTricks = room.teamBTricks,
             normalPenaltyA = room.teamAScore,
             normalPenaltyB = room.teamBScore,
-            statusMessage = "Showcase Sandbox Mode"
+            statusMessage = "Showcase Sandbox"
         )
     }
 
-    Row(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .widthIn(max = 1140.dp)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .widthIn(max = 1200.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    IconButton(
-                        onClick = onBackToLobby,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("table_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Return to lobby",
-                            tint = GoldChampagne
-                        )
-                    }
-                    DualScoreboardPill(
-                        gameState = sampleState,
-                        tableTag = "SANDBOX",
-                        isOfflineMode = true,
-                        isOnline = true,
-                        onClick = onOpenScoreboard
-                    )
-                }
+        val rightRailWidth = (maxWidth * 0.16f).coerceIn(114.dp, 128.dp)
+        val handTrayHeight = (maxHeight * 0.255f).coerceIn(82.dp, 102.dp)
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    ShowcasePlayerTogglePill(
-                        playerCount = room.playerCount,
-                        onSelectCount = onSwitchShowcasePlayerCount
-                    )
-                    IconButton(
-                        onClick = onOpenScoreboard,
-                        modifier = Modifier.size(48.dp).testTag("scoreboard_button")
-                    ) {
-                        Icon(Icons.Filled.EmojiEvents, contentDescription = "Open Scoreboard", tint = GoldChampagne)
-                    }
-                    IconButton(
-                        onClick = onOpenRulebookInfo,
-                        modifier = Modifier.size(48.dp).testTag("rulebook_info_button")
-                    ) {
-                        Icon(Icons.Filled.AutoStories, contentDescription = "Rules", tint = GoldChampagne)
-                    }
-                }
-            }
-
-            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                PlayableTableArena(
-                    gameState = sampleState,
-                    mySeatIndex = 0,
-                    connectionStates = room.connectionStates,
-                    isBotThinking = false
-                )
-            }
-
-            PlayableBottomHandTray(
-                gameState = sampleState,
-                mySeatIndex = 0,
-                myCards = myCards,
-                legalCount = myCards.size,
-                selectedCardId = selectedCardId,
-                onSelectCard = onSelectCard
-            )
-        }
-
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = EmeraldCardSurface,
-            border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.55f)),
-            modifier = Modifier
-                .width(156.dp)
-                .fillMaxHeight()
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                MinimalTableTopBar(
+                    gameState = sampleState,
+                    tableTag = "SANDBOX",
+                    isOfflineMode = true,
+                    isOnline = true,
+                    trailingControlSlot = {
+                        ShowcasePlayerTogglePill(
+                            playerCount = room.playerCount,
+                            onSelectCount = onSwitchShowcasePlayerCount
+                        )
+                    },
+                    onBack = onBackToLobby,
+                    onOpenScoreboard = onOpenScoreboard,
+                    onOpenRulebook = onOpenRulebookInfo
+                )
+
+                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    PlayableTableArena(
+                        gameState = sampleState,
+                        mySeatIndex = 0,
+                        connectionStates = room.connectionStates,
+                        isBotThinking = false
+                    )
+                }
+
+                PlayableBottomHandTray(
+                    myCards = myCards,
+                    selectedCardId = selectedCardId,
+                    onSelectCard = onSelectCard,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onToggleShowcaseTrump)
-                        .padding(2.dp)
-                        .testTag("showcase_trump_toggle")
-                ) {
-                    SuitBadgeChip(suit = CardSuit.fromRaw(room.trumpSuit), revealed = room.trumpRevealed)
-                    AnimatedContent(
-                        targetState = room.trumpRevealed,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        label = "trumpCardSwap"
-                    ) { revealed ->
-                        if (revealed) {
-                            val trumpSuit = CardSuit.fromRaw(room.trumpSuit)
-                            PlayingCardFront(
-                                card = PlayingCard("TRUMP_${trumpSuit.name}", trumpSuit.name, "A", false),
-                                width = 38.dp,
-                                height = 54.dp
-                            )
-                        } else {
-                            PlayingCardBack(width = 38.dp, height = 54.dp)
-                        }
-                    }
-                }
+                        .fillMaxWidth()
+                        .height(handTrayHeight)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .width(rightRailWidth)
+                    .fillMaxHeight()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 8.dp)
+                        .background(GoldRoyal.copy(alpha = 0.18f))
+                )
 
                 Column(
-                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    OutlinedButton(
-                        onClick = onNextShowcaseTurn,
-                        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.7f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldChampagne),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("showcase_next_turn_button")
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onToggleShowcaseTrump)
+                            .padding(4.dp)
+                            .testTag("showcase_trump_toggle")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.RotateLeft, contentDescription = "Next Turn", modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Next Turn", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            text = "TRUMP",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MutedSage,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.9.sp
+                        )
+                        AnimatedContent(
+                            targetState = room.trumpRevealed,
+                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            label = "trumpCardSwap"
+                        ) { revealed ->
+                            val trumpSuit = CardSuit.fromRaw(room.trumpSuit)
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(EmeraldCardSurface),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (revealed) {
+                                    Text(
+                                        text = trumpSuit.symbol,
+                                        color = if (trumpSuit.isRed) Color(0xFFFF7B7B) else GoldChampagne,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = "Trump hidden",
+                                        tint = GoldChampagne,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (room.trumpRevealed) CardSuit.fromRaw(room.trumpSuit).label else "Hidden",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (room.trumpRevealed) StatusOnline else GoldChampagne
+                        )
                     }
-                    OutlinedButton(
-                        onClick = onToggleShowcaseTrump,
-                        border = BorderStroke(1.dp, EmeraldBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CreamText),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("showcase_reveal_trump_button")
-                    ) {
-                        Icon(Icons.Filled.Visibility, contentDescription = "Toggle trump", modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (room.trumpRevealed) "Hide Trump" else "Show Trump", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    if (room.currentTrick.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
                         OutlinedButton(
-                            onClick = onClearTrick,
+                            onClick = onNextShowcaseTurn,
                             border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.6f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldChampagne),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("clear_trick_button")
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("showcase_next_turn_button")
                         ) {
-                            Icon(Icons.Filled.CleaningServices, contentDescription = "Clear", modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Clear", style = MaterialTheme.typography.labelLarge)
+                            Icon(Icons.AutoMirrored.Filled.RotateLeft, contentDescription = "Next Turn", modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Turn", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onToggleShowcaseTrump,
+                            border = BorderStroke(1.dp, EmeraldBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = CreamText),
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("showcase_reveal_trump_button")
+                        ) {
+                            Icon(Icons.Filled.Visibility, contentDescription = "Toggle trump", modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(if (room.trumpRevealed) "Hide" else "Show", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
 
-                    when {
-                        selectedCard != null -> {
-                            Button(
-                                onClick = { onPlaySelectedCard(selectedCard) },
-                                colors = ButtonDefaults.buttonColors(containerColor = GoldRoyal, contentColor = EmeraldAbyss),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("play_selected_card_button")
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (room.currentTrick.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onClearTrick,
+                                border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.6f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldChampagne),
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clear_trick_button")
                             ) {
-                                Icon(Icons.Filled.PlayArrow, contentDescription = "Play card", modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (selectedCard.joker) "Joker" else "${selectedCard.rank}${selectedCard.cardSuit().symbol}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Icon(Icons.Filled.CleaningServices, contentDescription = "Clear", modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Clear", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
                         }
-                        myCards.isEmpty() -> {
-                            Button(
-                                onClick = onResetShowcase,
-                                colors = ButtonDefaults.buttonColors(containerColor = GoldChampagne, contentColor = EmeraldAbyss),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("reset_showcase_button")
-                            ) {
-                                Icon(Icons.Filled.Refresh, contentDescription = "Reset", modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Reset", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+
+                        when {
+                            selectedCard != null -> {
+                                Button(
+                                    onClick = { onPlaySelectedCard(selectedCard) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = GoldRoyal, contentColor = EmeraldAbyss),
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("play_selected_card_button")
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = "Play card", modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = if (selectedCard.joker) "Joker" else "${selectedCard.rank}${selectedCard.cardSuit().symbol}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
                             }
-                        }
-                        else -> {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = EmeraldDeep,
-                                border = BorderStroke(1.dp, EmeraldBorder),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text("Select Card", style = MaterialTheme.typography.labelSmall, color = MutedSage)
+                            myCards.isEmpty() -> {
+                                Button(
+                                    onClick = onResetShowcase,
+                                    colors = ButtonDefaults.buttonColors(containerColor = GoldChampagne, contentColor = EmeraldAbyss),
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("reset_showcase_button")
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = "Reset", modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("Reset", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+                            else -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("Tap a card", style = MaterialTheme.typography.labelSmall, color = MutedSage)
                                 }
                             }
                         }
@@ -1861,34 +2123,31 @@ private fun ShowcasePlayerTogglePill(
     playerCount: Int,
     onSelectCount: (Int) -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = EmeraldCardSurface,
-        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.5f))
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(EmeraldDeep.copy(alpha = 0.65f))
+            .padding(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            listOf(4, 6).forEach { count ->
-                val selected = playerCount == count
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (selected) GoldRoyal else Color.Transparent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { onSelectCount(count) }
-                        .testTag("showcase_toggle_${count}p")
-                ) {
-                    Text(
-                        text = "${count}P",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) EmeraldAbyss else GoldChampagne,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
+        listOf(4, 6).forEach { count ->
+            val selected = playerCount == count
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (selected) GoldRoyal else Color.Transparent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable { onSelectCount(count) }
+                    .testTag("showcase_toggle_${count}p")
+            ) {
+                Text(
+                    text = "${count}P",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) EmeraldAbyss else GoldChampagne,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
             }
         }
     }
@@ -1899,6 +2158,8 @@ private fun TrickSlotCard(
     trickCard: TrickCard,
     teamIndex: Int,
     tiltDegrees: Float,
+    cardWidth: androidx.compose.ui.unit.Dp = 46.dp,
+    cardHeight: androidx.compose.ui.unit.Dp = 66.dp,
     modifier: Modifier = Modifier
 ) {
     var visible by remember { mutableStateOf(false) }
@@ -1906,7 +2167,7 @@ private fun TrickSlotCard(
 
     AnimatedVisibility(
         visible = visible,
-        enter = scaleIn(initialScale = 0.65f) + fadeIn(),
+        enter = scaleIn(initialScale = 0.7f) + fadeIn(),
         modifier = modifier
     ) {
         Column(
@@ -1915,44 +2176,34 @@ private fun TrickSlotCard(
         ) {
             PlayingCardFront(
                 card = trickCard.card,
-                width = 48.dp,
-                height = 68.dp,
+                width = cardWidth,
+                height = cardHeight,
                 fanRotation = tiltDegrees
             )
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = EmeraldAbyss.copy(alpha = 0.85f),
-                border = BorderStroke(
-                    0.8.dp,
-                    if (teamIndex == 0) TeamAGold.copy(alpha = 0.7f) else TeamBSilver.copy(alpha = 0.7f)
-                )
-            ) {
-                Text(
-                    text = trickCard.playerName.take(8),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (teamIndex == 0) TeamAGold else TeamBSilver,
-                    fontSize = 9.sp,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                )
-            }
+            Text(
+                text = trickCard.playerName.take(8),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (teamIndex == 0) TeamAGold else TeamBSilver,
+                fontSize = 9.sp,
+                modifier = Modifier
+                    .background(EmeraldAbyss.copy(alpha = 0.72f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            )
         }
     }
 }
 
 @Composable
 private fun TeamBadgeChip(label: String, color: Color) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = color.copy(alpha = 0.16f),
-        border = BorderStroke(0.8.dp, color.copy(alpha = 0.7f))
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-        )
-    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        fontSize = 9.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .background(color.copy(alpha = 0.14f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 4.dp, vertical = 1.dp)
+    )
 }
+

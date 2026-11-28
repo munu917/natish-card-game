@@ -382,7 +382,7 @@ object CourtPieceEngine {
     fun canRevealTrump(state: CourtPieceGameState, seatIndex: Int): Boolean {
         if (state.phase != GamePhase.TRICK_PLAYING) return false
         if (state.isNareshCourt || state.trumpRevealed) return false
-        if (seatIndex != state.bidderSeatIndex || seatIndex != state.currentTurnSeatIndex) return false
+        if (seatIndex !in 0 until state.playerCount || seatIndex != state.currentTurnSeatIndex) return false
         if (state.currentTrick.isEmpty()) return false
         val led = state.ledSuit
         if (led == CardSuit.NONE) return false
@@ -393,7 +393,7 @@ object CourtPieceEngine {
     fun revealTrump(state: CourtPieceGameState, seatIndex: Int): EngineResult {
         if (!canRevealTrump(state, seatIndex)) {
             return EngineResult.InvalidMove(
-                "Trump can only be revealed by the caller on their turn when unable to follow the led suit."
+                "Trump can only be revealed on your turn when unable to follow the led suit."
             )
         }
         val isSuitTrump = state.hiddenTrump.suit != CardSuit.NONE
@@ -450,9 +450,9 @@ object CourtPieceEngine {
             return INVALID_JOKER_LEAD_MESSAGE
         }
 
-        // Caller's special mandatory-play rule on the exact trick where they revealed a suit trump
+        // Revealer's special mandatory-play rule on the exact turn they revealed a suit trump
         if (state.revealedThisTrickByCaller &&
-            seatIndex == state.bidderSeatIndex &&
+            seatIndex == state.currentTurnSeatIndex &&
             state.hiddenTrump.suit != CardSuit.NONE
         ) {
             val trumpSuit = state.hiddenTrump.suit
@@ -521,7 +521,7 @@ object CourtPieceEngine {
             state.trumpRevealed
         }
 
-        // Trick not yet complete -> advance turn anticlockwise
+        // Trick not yet complete -> advance turn anticlockwise and clear reveal-turn lock
         if (updatedTrick.size < state.playerCount) {
             val nextSeat = nextAnticlockwiseSeat(seatIndex, state.playerCount)
             return EngineResult.Success(
@@ -529,6 +529,7 @@ object CourtPieceEngine {
                     hands = updatedHands,
                     currentTrick = updatedTrick,
                     trumpRevealed = updatedTrumpRevealed,
+                    revealedThisTrickByCaller = false,
                     currentTurnSeatIndex = nextSeat,
                     statusMessage = "${seatLabel(state, seatIndex)} played ${cardDisplayName(card)}. ${seatLabel(state, nextSeat)}'s turn."
                 )

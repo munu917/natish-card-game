@@ -61,7 +61,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
-import com.example.data.auth.attemptAutoSignIn
 import com.example.data.auth.onGoogleSignInClicked
 import com.example.ui.theme.CreamText
 import com.example.ui.theme.EmeraldAbyss
@@ -84,24 +83,11 @@ fun AuthScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var isLoading by remember { mutableStateOf(false) }
-    var isAutoChecking by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         visible = true
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isAutoChecking = false
-                onAuthSuccess()
-            },
-            onUnauthenticated = {
-                isAutoChecking = false
-            },
-            scope = scope
-        )
     }
 
     Box(
@@ -158,14 +144,14 @@ fun AuthScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Text(
-                        text = "COURT PIECE",
+                        text = "NATISH CARD GAME",
                         style = MaterialTheme.typography.headlineMedium,
                         color = GoldChampagne,
                         textAlign = TextAlign.Center
                     )
 
                     Text(
-                        text = "Private 4-Player & 6-Player Royal Tables",
+                        text = "Sign in once with Google to save your profile & join royal tables",
                         style = MaterialTheme.typography.bodyMedium,
                         color = CreamText,
                         textAlign = TextAlign.Center
@@ -213,7 +199,7 @@ fun AuthScreen(
                                 }
                             )
                         },
-                        enabled = !isLoading && !isAutoChecking,
+                        enabled = !isLoading,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = GoldRoyal,
                             contentColor = EmeraldAbyss,
@@ -226,7 +212,7 @@ fun AuthScreen(
                             .heightIn(min = 50.dp)
                             .testTag("google_sign_in_button")
                     ) {
-                        if (isLoading || isAutoChecking) {
+                        if (isLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
                                 color = EmeraldAbyss,
@@ -234,7 +220,7 @@ fun AuthScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = if (isAutoChecking) "Checking session..." else "Signing in...",
+                                text = "Signing in...",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )

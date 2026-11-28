@@ -261,32 +261,29 @@ class CourtPieceRepository(
         }
     }
 
-    suspend fun ensureUserProfile(defaultName: String, avatarIndex: Int = 0): Result<UserProfile> {
+    suspend fun recordSignInSession(defaultName: String, avatarIndex: Int = 0): Result<UserProfile> {
         var path = "users"
         return try {
             val uid = requireUserId()
             path = "users/$uid"
             val docRef = db.collection("users").document(uid)
-            val snap = docRef.get().await()
-            if (snap.exists()) {
-                val existing = snap.toObject(
-                    UserProfile::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                ) ?: UserProfile(id = uid, userId = uid, displayName = sanitizeName(defaultName))
-                Result.success(existing)
-            } else {
-                val safeName = sanitizeName(defaultName)
-                val safeAvatar = avatarIndex.coerceIn(0, 11)
-                val payload = mapOf(
-                    "userId" to uid,
-                    "displayName" to safeName,
-                    "avatarIndex" to safeAvatar,
-                    "activeRoomId" to "",
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                docRef.set(payload).await()
-                Result.success(
+            val safeName = sanitizeName(defaultName)
+            val safeAvatar = avatarIndex.coerceIn(0, 11)
+
+            val profile = db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) {
+                    val payload = mapOf(
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "avatarIndex" to safeAvatar,
+                        "activeRoomId" to "",
+                        "firstSignInAt" to FieldValue.serverTimestamp(),
+                        "lastSignInAt" to FieldValue.serverTimestamp(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    tx.set(docRef, payload)
                     UserProfile(
                         id = uid,
                         userId = uid,
@@ -294,7 +291,70 @@ class CourtPieceRepository(
                         avatarIndex = safeAvatar,
                         activeRoomId = ""
                     )
-                )
+                } else {
+                    val updates = mutableMapOf<String, Any>(
+                        "lastSignInAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (snap.getString("userId") != uid) {
+                        updates["userId"] = uid
+                    }
+                    val existingName = snap.getString("displayName")?.trim().orEmpty()
+                    if (existingName.isEmpty() || existingName.length > 40) {
+                        updates["displayName"] = safeName
+                    }
+                    val existingAvatar = snap.getLong("avatarIndex")
+                    if (existingAvatar == null || existingAvatar !in 0L..11L) {
+                        updates["avatarIndex"] = safeAvatar
+                    }
+                    if (snap.getString("activeRoomId") == null) {
+                        updates["activeRoomId"] = ""
+                    }
+                    if (snap.getTimestamp("createdAt") == null) {
+                        updates["createdAt"] = FieldValue.serverTimestamp()
+                    }
+                    if (snap.getTimestamp("firstSignInAt") == null) {
+                        updates["firstSignInAt"] = FieldValue.serverTimestamp()
+                    }
+                    tx.update(docRef, updates)
+                    snap.toObject(
+                        UserProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ) ?: UserProfile(id = uid, userId = uid, displayName = safeName)
+                }
+            }.await()
+
+            Result.success(profile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun ensureUserProfile(defaultName: String, avatarIndex: Int = 0): Result<UserProfile> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid"
+            val docRef = db.collection("users").document(uid)
+            val snap = docRef.get().await()
+            val needsRepair = !snap.exists() ||
+                snap.getString("userId") != uid ||
+                snap.getString("displayName")?.trim().isNullOrEmpty() ||
+                snap.getLong("avatarIndex") == null ||
+                snap.getString("activeRoomId") == null ||
+                snap.getTimestamp("createdAt") == null ||
+                snap.getTimestamp("firstSignInAt") == null
+            if (!needsRepair) {
+                val existing = snap.toObject(
+                    UserProfile::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: UserProfile(id = uid, userId = uid, displayName = sanitizeName(defaultName))
+                Result.success(existing)
+            } else {
+                recordSignInSession(defaultName, avatarIndex)
             }
         } catch (e: CancellationException) {
             throw e
@@ -1185,7 +1245,6 @@ class CourtPieceRepository(
             val uid = requireUserId()
             val roomRef = db.collection("rooms").document(roomId)
             val handRef = roomRef.collection("playerHands").document(uid)
-            val secretRef = roomRef.collection("trumpSecret").document(uid)
 
             db.runTransaction { tx ->
                 val room = tx.get(roomRef).toObject(
@@ -1196,13 +1255,29 @@ class CourtPieceRepository(
                     PlayerHand::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 ) ?: throw IllegalStateException("Private hand missing.")
+
+                val mySeat = room.seats.firstOrNull { it.uid == uid }
+                    ?: throw IllegalStateException("Seat not found.")
+
+                val preCheckState = roomToEngineState(
+                    room = room,
+                    mySeatIndex = mySeat.seatIndex,
+                    myCards = myHand.cards,
+                    overrideHiddenTrump = TrumpOption.NONE
+                )
+                if (!CourtPieceEngine.canRevealTrump(preCheckState, mySeat.seatIndex)) {
+                    throw IllegalArgumentException(
+                        "Trump can only be revealed on your turn when unable to follow the led suit."
+                    )
+                }
+
+                val callerUid = room.bidderUid.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("Trump caller is missing for this hand.")
+                val secretRef = roomRef.collection("trumpSecret").document(callerUid)
                 val secret = tx.get(secretRef).toObject(
                     TrumpSecret::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 ) ?: throw IllegalStateException("Trump secret not found.")
-
-                val mySeat = room.seats.firstOrNull { it.uid == uid }
-                    ?: throw IllegalStateException("Seat not found.")
 
                 val hiddenOption = TrumpOption.fromRaw(secret.trumpOption)
                 val engineState = roomToEngineState(
@@ -1244,7 +1319,6 @@ class CourtPieceRepository(
             val uid = requireUserId()
             val roomRef = db.collection("rooms").document(roomId)
             val handRef = roomRef.collection("playerHands").document(uid)
-            val secretRef = roomRef.collection("trumpSecret").document(uid)
 
             db.runTransaction { tx ->
                 val room = tx.get(roomRef).toObject(
@@ -1259,7 +1333,14 @@ class CourtPieceRepository(
                 val mySeat = room.seats.firstOrNull { it.uid == uid }
                     ?: throw IllegalStateException("Seat not found.")
 
-                val hiddenOption = if (!room.nareshCourt && !room.trumpRevealed && room.bidderUid == uid) {
+                val shouldCheckSecret = !room.nareshCourt &&
+                    !room.trumpRevealed &&
+                    room.bidderUid.isNotBlank() &&
+                    (room.bidderUid == uid ||
+                        (card.joker && room.currentTrick.isNotEmpty() && room.currentTurnUid == uid))
+
+                val hiddenOption = if (shouldCheckSecret) {
+                    val secretRef = roomRef.collection("trumpSecret").document(room.bidderUid)
                     val secret = tx.get(secretRef).toObject(
                         TrumpSecret::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE

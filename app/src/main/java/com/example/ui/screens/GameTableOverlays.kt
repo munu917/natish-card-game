@@ -17,12 +17,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -33,9 +37,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.example.audio.AudioSettings
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -208,7 +218,7 @@ fun TrumpSelectionModal(
                 }
 
                 Text(
-                    text = "Only you see this trump until you reveal it when void in a led suit. Next, 3 more cards will be dealt.",
+                    text = "Only you see this trump until any eligible player reveals it when void in a led suit. Next, 3 more cards will be dealt.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MutedSage,
                     textAlign = TextAlign.Center
@@ -810,11 +820,11 @@ fun RulebookReferenceDialog(onDismiss: () -> Unit) {
                 )
                 RuleSummarySection(
                     title = "2. Auction & Hidden Trump",
-                    body = "Bids: 5, 6, 7, Court (8). Must raise strictly; self-raise allowed; pass locks you out. All pass = same dealer redeals. Joker trump is allowed only if Joker was in your first 5 cards. Hidden trump has no power until the caller reveals it when void in the led suit."
+                    body = "Bids: 5, 6, 7, Court (8). Must raise strictly; self-raise allowed; pass locks you out. All pass = same dealer redeals. Joker trump is allowed only if Joker was in your first 5 cards. Hidden trump has no power until an eligible player reveals it when void in the led suit."
                 )
                 RuleSummarySection(
                     title = "3. Reveal & Joker Rules",
-                    body = "On the exact trick the caller reveals a suit trump, they must play that trump suit if held, and cannot play the Joker. In normal hands, leading Joker is blocked with no penalty. If Trick 8 leaves the Joker holder with only the Joker to lead, the hand disqualifies with 0 points."
+                    body = "Any player without cards of the led suit may optionally reveal the hidden trump on their turn. On that reveal trick, the revealer must play the trump suit if held, and cannot play the Joker. In normal hands, leading Joker is blocked with no penalty. If Trick 8 leaves the Joker holder with only the Joker to lead, the hand disqualifies with 0 points."
                 )
                 RuleSummarySection(
                     title = "4. Naresh Court & Mid-Hand Bidding",
@@ -849,6 +859,249 @@ private fun RuleSummarySection(title: String, body: String) {
         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(text = title, style = MaterialTheme.typography.labelLarge, color = GoldChampagne, fontWeight = FontWeight.Bold)
             Text(text = body, style = MaterialTheme.typography.bodySmall, color = CreamText)
+        }
+    }
+}
+
+@Composable
+fun AudioSettingsDialog(
+    settings: AudioSettings,
+    onToggleMusic: (Boolean) -> Unit,
+    onChangeMusicVolume: (Float) -> Unit,
+    onToggleSfx: (Boolean) -> Unit,
+    onChangeSfxVolume: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = EmeraldDeep,
+            border = BorderStroke(1.5.dp, GoldRoyal),
+            shadowElevation = 18.dp,
+            modifier = Modifier
+                .widthIn(min = 320.dp, max = 440.dp)
+                .testTag("audio_settings_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Audio Settings",
+                        tint = GoldChampagne
+                    )
+                    Text(
+                        text = "Table Audio Settings",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = GoldChampagne,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // Background Music Card
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = EmeraldCardSurface,
+                    border = BorderStroke(1.dp, EmeraldBorder)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (settings.musicEnabled) Icons.Filled.MusicNote else Icons.Filled.MusicOff,
+                                    contentDescription = "Background Music",
+                                    tint = if (settings.musicEnabled) GoldChampagne else MutedSage,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Background Music",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = CreamText,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Soft instrumental lounge loop",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MutedSage
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = settings.musicEnabled,
+                                onCheckedChange = onToggleMusic,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = EmeraldAbyss,
+                                    checkedTrackColor = GoldRoyal,
+                                    uncheckedThumbColor = MutedSage,
+                                    uncheckedTrackColor = EmeraldAbyss
+                                ),
+                                modifier = Modifier.testTag("music_toggle_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Vol",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedSage
+                            )
+                            Slider(
+                                value = settings.musicVolume,
+                                onValueChange = onChangeMusicVolume,
+                                enabled = settings.musicEnabled,
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = GoldChampagne,
+                                    activeTrackColor = GoldRoyal,
+                                    inactiveTrackColor = EmeraldBorder
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("music_volume_slider")
+                            )
+                            Text(
+                                text = "${(settings.musicVolume * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (settings.musicEnabled) GoldChampagne else MutedSage,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.width(34.dp),
+                                textAlign = TextAlign.End
+                            )
+                        }
+                    }
+                }
+
+                // Sound Effects Card
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = EmeraldCardSurface,
+                    border = BorderStroke(1.dp, EmeraldBorder)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (settings.sfxEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                    contentDescription = "Sound Effects",
+                                    tint = if (settings.sfxEnabled) GoldChampagne else MutedSage,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Sound Effects",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = CreamText,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Cards, tricks, trump & match chimes",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MutedSage
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = settings.sfxEnabled,
+                                onCheckedChange = onToggleSfx,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = EmeraldAbyss,
+                                    checkedTrackColor = GoldRoyal,
+                                    uncheckedThumbColor = MutedSage,
+                                    uncheckedTrackColor = EmeraldAbyss
+                                ),
+                                modifier = Modifier.testTag("sfx_toggle_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Vol",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedSage
+                            )
+                            Slider(
+                                value = settings.sfxVolume,
+                                onValueChange = onChangeSfxVolume,
+                                enabled = settings.sfxEnabled,
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = GoldChampagne,
+                                    activeTrackColor = GoldRoyal,
+                                    inactiveTrackColor = EmeraldBorder
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("sfx_volume_slider")
+                            )
+                            Text(
+                                text = "${(settings.sfxVolume * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (settings.sfxEnabled) GoldChampagne else MutedSage,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.width(34.dp),
+                                textAlign = TextAlign.End
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GoldRoyal,
+                        contentColor = EmeraldAbyss
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("audio_settings_close_button")
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Done", fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }
