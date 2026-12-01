@@ -11,6 +11,18 @@ object CourtPieceEngine {
     const val INVALID_JOKER_LEAD_MESSAGE =
         "You cannot lead with Joker. Please select another card."
 
+    const val INVALID_JOKER_REVEAL_TRICK_MESSAGE =
+        "You cannot play the Joker on the trick where you revealed trump."
+
+    const val INVALID_NC_JOKER_LEAD_MESSAGE =
+        "In Naresh Court, you must lead the first trick with the Joker."
+
+    const val INVALID_NC_FOLLOW_SPADES_MESSAGE =
+        "In Naresh Court Trick 1 after Joker is led, you must play a Spade (♠)."
+
+    const val INVALID_NC_OBSERVER_MESSAGE =
+        "Teammates of the Naresh Court chooser are observers and cannot play cards this hand."
+
     const val NORMAL_PENALTY_GAME_OVER_LIMIT = 52
 
     private val suitsOrder = listOf(
@@ -30,6 +42,28 @@ object CourtPieceEngine {
 
     fun seatCode(seatIndex: Int, playerCount: Int): String =
         if (seatIndex == 0) "P1" else "P${playerCount + 1 - seatIndex}"
+
+    fun isSeatObserver(state: CourtPieceGameState, seatIndex: Int): Boolean =
+        state.isNareshCourt &&
+            state.bidderSeatIndex in 0 until state.playerCount &&
+            seatIndex in 0 until state.playerCount &&
+            seatIndex != state.bidderSeatIndex &&
+            teamForSeat(seatIndex) == teamForSeat(state.bidderSeatIndex)
+
+    fun isSeatActiveInHand(state: CourtPieceGameState, seatIndex: Int): Boolean =
+        seatIndex in 0 until state.playerCount && !isSeatObserver(state, seatIndex)
+
+    fun activeTrickSeatsCount(state: CourtPieceGameState): Int =
+        (0 until state.playerCount).count { isSeatActiveInHand(state, it) }
+
+    fun nextActiveTrickSeat(state: CourtPieceGameState, fromSeat: Int): Int {
+        var candidate = nextAnticlockwiseSeat(fromSeat, state.playerCount)
+        repeat(state.playerCount) {
+            if (isSeatActiveInHand(state, candidate)) return candidate
+            candidate = nextAnticlockwiseSeat(candidate, state.playerCount)
+        }
+        return fromSeat
+    }
 
     fun rankStrength(rank: String): Int = when (rank) {
         "A" -> 14
@@ -364,7 +398,7 @@ object CourtPieceEngine {
                 trumpRevealed = false,
                 revealedThisTrickByCaller = false,
                 currentTurnSeatIndex = seatIndex,
-                statusMessage = "${seatLabel(state, seatIndex)} declared Naresh Court! Must lead Trick 1 with the Joker and win all 8 tricks."
+                statusMessage = "${seatLabel(state, seatIndex)} declared Naresh Court (solo vs opponents)! Must lead Trick 1 with the Joker and win all 8 tricks."
             )
         } else {
             val normalBidder = state.highestBidderSeatIndex ?: 0
@@ -387,7 +421,7 @@ object CourtPieceEngine {
         val led = state.ledSuit
         if (led == CardSuit.NONE) return false
         val hand = state.handForSeat(seatIndex)
-        return hand.none { !it.joker && it.cardSuit() == led }
+        return hand.any { !it.joker } && hand.none { !it.joker && it.cardSuit() == led }
     }
 
     fun revealTrump(state: CourtPieceGameState, seatIndex: Int): EngineResult {
@@ -405,14 +439,17 @@ object CourtPieceEngine {
         return EngineResult.Success(
             state.copy(
                 trumpRevealed = true,
-                revealedThisTrickByCaller = isSuitTrump,
+                revealedThisTrickByCaller = true,
                 statusMessage = msg
             )
         )
     }
 
     fun legalCardsToPlay(state: CourtPieceGameState, seatIndex: Int): List<PlayingCard> {
-        if (state.phase != GamePhase.TRICK_PLAYING || seatIndex != state.currentTurnSeatIndex) {
+        if (state.phase != GamePhase.TRICK_PLAYING ||
+            isSeatObserver(state, seatIndex) ||
+            seatIndex != state.currentTurnSeatIndex
+        ) {
             return emptyList()
         }
         val hand = state.handForSeat(seatIndex)
@@ -427,6 +464,9 @@ object CourtPieceEngine {
         if (state.phase != GamePhase.TRICK_PLAYING) {
             return "Cards cannot be played right now."
         }
+        if (isSeatObserver(state, seatIndex)) {
+            return INVALID_NC_OBSERVER_MESSAGE
+        }
         if (seatIndex != state.currentTurnSeatIndex) {
             return "It is not ${seatLabel(state, seatIndex)}'s turn."
         }
@@ -437,12 +477,23 @@ object CourtPieceEngine {
 
         val isLeading = state.currentTrick.isEmpty()
 
-        // Naresh Court Trick 1 opening requirement
-        if (state.isNareshCourt && state.totalTricksPlayed == 0 && isLeading) {
-            if (!card.joker) {
-                return "In Naresh Court, you must lead the first trick with the Joker."
+        // Naresh Court Trick 1 special rules take priority over normal Joker restrictions
+        if (state.isNareshCourt && state.totalTricksPlayed == 0) {
+            if (isLeading) {
+                if (!card.joker) {
+                    return INVALID_NC_JOKER_LEAD_MESSAGE
+                }
+                return null
             }
-            return null
+            if (state.currentTrick.firstOrNull()?.card?.joker == true) {
+                val hasSpades = hand.any { !it.joker && it.cardSuit() == CardSuit.SPADES }
+                if (hasSpades) {
+                    if (card.joker || card.cardSuit() != CardSuit.SPADES) {
+                        return INVALID_NC_FOLLOW_SPADES_MESSAGE
+                    }
+                }
+                return null
+            }
         }
 
         // Normal hand Joker lead restriction
@@ -450,24 +501,20 @@ object CourtPieceEngine {
             return INVALID_JOKER_LEAD_MESSAGE
         }
 
-        // Revealer's special mandatory-play rule on the exact turn they revealed a suit trump
-        if (state.revealedThisTrickByCaller &&
-            seatIndex == state.currentTurnSeatIndex &&
-            state.hiddenTrump.suit != CardSuit.NONE
-        ) {
+        // Revealer cannot play Joker on the trick where they revealed/declared trump,
+        // and must play the revealed trump suit if held.
+        if (state.revealedThisTrickByCaller && seatIndex == state.currentTurnSeatIndex) {
+            if (card.joker) {
+                return INVALID_JOKER_REVEAL_TRICK_MESSAGE
+            }
             val trumpSuit = state.hiddenTrump.suit
-            val hasTrumpCard = hand.any { !it.joker && it.cardSuit() == trumpSuit }
-            if (hasTrumpCard) {
-                if (card.joker || card.cardSuit() != trumpSuit) {
+            if (trumpSuit != CardSuit.NONE) {
+                val hasTrumpCard = hand.any { !it.joker && it.cardSuit() == trumpSuit }
+                if (hasTrumpCard && card.cardSuit() != trumpSuit) {
                     return "You revealed ${trumpSuit.label} trump and hold trump cards — you must play a ${trumpSuit.label} card."
                 }
-                return null
-            } else {
-                if (card.joker) {
-                    return "You cannot play the Joker on the trick where you revealed trump."
-                }
-                return null
             }
+            return null
         }
 
         // Following suit when a normal suit has been led
@@ -521,9 +568,10 @@ object CourtPieceEngine {
             state.trumpRevealed
         }
 
-        // Trick not yet complete -> advance turn anticlockwise and clear reveal-turn lock
-        if (updatedTrick.size < state.playerCount) {
-            val nextSeat = nextAnticlockwiseSeat(seatIndex, state.playerCount)
+        // Trick not yet complete -> advance turn anticlockwise across active seats and clear reveal-turn lock
+        val requiredTrickCards = activeTrickSeatsCount(state)
+        if (updatedTrick.size < requiredTrickCards) {
+            val nextSeat = nextActiveTrickSeat(state, seatIndex)
             return EngineResult.Success(
                 state.copy(
                     hands = updatedHands,
@@ -702,7 +750,8 @@ object CourtPieceEngine {
         // Section 10 (+ confirmed rule for Naresh Court):
         // If every player has exactly 1 card remaining, it is the Joker holder's turn to lead the final trick,
         // and the Joker is that player's only card -> immediately disqualify hand with 0 points.
-        val allHaveOneCard = (0 until state.playerCount).all { state.handForSeat(it).size == 1 }
+        val activeSeats = (0 until state.playerCount).filter { isSeatActiveInHand(state, it) }
+        val allHaveOneCard = activeSeats.isNotEmpty() && activeSeats.all { state.handForSeat(it).size == 1 }
         val leaderHand = state.handForSeat(leaderSeat)
         if (allHaveOneCard && leaderHand.size == 1 && leaderHand.first().joker) {
             val bidLabel = if (state.isNareshCourt) "Naresh Court" else (state.finalBid?.label ?: "-")

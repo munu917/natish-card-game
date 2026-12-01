@@ -342,9 +342,11 @@ fun NareshCourtPrivateModal(
 
                 Text(
                     text = "Only you (holding the Joker) see this prompt.\n\n" +
-                        "• Value: 4 Courts (−4 Court penalty on win, +8 on failure)\n" +
-                        "• Cancels the normal bid & selected trump (No Trump)\n" +
-                        "• You must lead Trick 1 with the Joker and win all 8 tricks.",
+                        "• You play alone for your team; your teammates become observers and cannot play cards this hand.\n" +
+                        "• Opponents play normally for their team.\n" +
+                        "• Cancels normal bid & trump (No Trump).\n" +
+                        "• You must lead Trick 1 with the Joker — active players with Spades (♠) must follow Spades.\n" +
+                        "• Value: 4 Courts (−4 on win, +8 on failure). You must win all 8 tricks.",
                     style = MaterialTheme.typography.bodySmall,
                     color = CreamText
                 )
@@ -810,7 +812,7 @@ fun RulebookReferenceDialog(onDismiss: () -> Unit) {
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 260.dp)
+                    .heightIn(max = 340.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -823,16 +825,25 @@ fun RulebookReferenceDialog(onDismiss: () -> Unit) {
                     body = "Bids: 5, 6, 7, Court (8). Must raise strictly; self-raise allowed; pass locks you out. All pass = same dealer redeals. Joker trump is allowed only if Joker was in your first 5 cards. Hidden trump has no power until an eligible player reveals it when void in the led suit."
                 )
                 RuleSummarySection(
-                    title = "3. Reveal & Joker Rules",
-                    body = "Any player without cards of the led suit may optionally reveal the hidden trump on their turn. On that reveal trick, the revealer must play the trump suit if held, and cannot play the Joker. In normal hands, leading Joker is blocked with no penalty. If Trick 8 leaves the Joker holder with only the Joker to lead, the hand disqualifies with 0 points."
+                    title = "3. Normal Court Piece — Reveal & Joker Rules",
+                    body = "• The Joker can be played in any trick except as the lead card.\n" +
+                        "• If you reveal or declare Trump during a trick, you cannot play the Joker in that same trick (and must play the revealed trump suit if held).\n" +
+                        "• Illegal Joker plays are blocked with an explanation message.\n" +
+                        "• If Trick 8 leaves the Joker holder with only the Joker to lead, the hand disqualifies with 0 points."
                 )
                 RuleSummarySection(
-                    title = "4. Naresh Court & Mid-Hand Bidding",
-                    body = "After all 8 cards are dealt, the Joker holder privately chooses Naresh Court (value 4 Courts: −4 on win, +8 on failure, no trump, must lead Trick 1 with Joker & win all 8 tricks) or Pass. At 3 cards left in a normal hand (< Court), the bidder may raise or pass."
+                    title = "4. Naresh Court (Solo Hand)",
+                    body = "After all 8 cards are dealt, the Joker holder privately chooses Naresh Court (No Trump, value 4 Courts: −4 on win, +8 on failure, must win all 8 tricks) or Pass:\n" +
+                        "• The NC chooser plays alone for their team.\n" +
+                        "• The NC chooser's teammates are observers and cannot play cards during that hand.\n" +
+                        "• Opponents play normally for their own team.\n" +
+                        "• Joker must be led on the first trick (takes priority over normal Joker restrictions).\n" +
+                        "• When Joker is led on Trick 1, every other active player must play Spades (♠) if they have any Spades.\n" +
+                        "• Active players without Spades may play any other suit."
                 )
                 RuleSummarySection(
-                    title = "5. Early Failure & Penalty Counters",
-                    body = "If tricks won + tricks left < target, early failure scores immediately once. Success subtracts from opponent penalty / transfers excess; failure adds 2×bid (or 2 Court / 8 NC) and transfers existing penalties. 52+ Normal Penalties loses the match."
+                    title = "5. Mid-Hand Bidding, Early Failure & Penalties",
+                    body = "At 3 cards left in a normal hand (< Court), the bidder may raise or pass. If tricks won + tricks left < target, early failure scores immediately once. Success subtracts from opponent penalty / transfers excess; failure adds 2×bid (or 2 Court / 8 NC) and transfers existing penalties. 52+ Normal Penalties loses the match."
                 )
             }
         },

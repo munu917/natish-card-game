@@ -31,9 +31,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Wifi
@@ -89,6 +91,7 @@ import com.example.ui.theme.MutedSage
 import com.example.ui.theme.StatusOnline
 import com.example.ui.theme.StatusReconnecting
 import com.example.ui.viewmodel.LobbyViewModel
+import com.example.update.UpdateUiState
 
 @Composable
 fun LobbyScreen(
@@ -97,7 +100,11 @@ fun LobbyScreen(
     onOpenRoom: (String) -> Unit,
     onOpenOfflineGame: (Int) -> Unit,
     onOpenShowcase: (Int) -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    updateUiState: UpdateUiState? = null,
+    onCheckForUpdates: () -> Unit = {},
+    onOpenAvailableUpdate: () -> Unit = {},
+    onSaveUpdateSettings: (String, String) -> Unit = { _, _ -> }
 ) {
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val activeRoomsState by viewModel.activeRoomsState.collectAsStateWithLifecycle()
@@ -132,6 +139,8 @@ fun LobbyScreen(
     var selectedPlayerCount by rememberSaveable { mutableIntStateOf(4) }
     var joinCodeInput by rememberSaveable { mutableStateOf("") }
     var showProfileDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showRulebookDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = EmeraldAbyss,
@@ -224,17 +233,61 @@ fun LobbyScreen(
                             color = GoldChampagne
                         )
 
-                        IconButton(
-                            onClick = onSignOut,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("sign_out_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                                contentDescription = "Sign out",
-                                tint = GoldChampagne
-                            )
+                            IconButton(
+                                onClick = { showRulebookDialog = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("lobby_rules_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoStories,
+                                    contentDescription = "Court Piece Rules Book",
+                                    tint = GoldChampagne
+                                )
+                            }
+
+                            if (updateUiState != null) {
+                                IconButton(
+                                    onClick = { showSettingsDialog = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("lobby_settings_button")
+                                ) {
+                                    Box {
+                                        Icon(
+                                            imageVector = Icons.Filled.Settings,
+                                            contentDescription = "App Settings and Updates",
+                                            tint = GoldChampagne
+                                        )
+                                        if (updateUiState.availableManifest != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(StatusOnline)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            IconButton(
+                                onClick = onSignOut,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = "Sign out",
+                                    tint = GoldChampagne
+                                )
+                            }
                         }
                     }
                 }
@@ -590,6 +643,21 @@ fun LobbyScreen(
                 viewModel.updateProfile(newName, newAvatar)
             }
         )
+    }
+
+    if (showSettingsDialog && updateUiState != null) {
+        AppSettingsDialog(
+            uiState = updateUiState,
+            onCheckForUpdates = onCheckForUpdates,
+            onOpenAvailableUpdate = onOpenAvailableUpdate,
+            onSaveUpdateSettings = onSaveUpdateSettings,
+            onOpenRulesBook = { showRulebookDialog = true },
+            onDismiss = { showSettingsDialog = false }
+        )
+    }
+
+    if (showRulebookDialog) {
+        RulebookReferenceDialog(onDismiss = { showRulebookDialog = false })
     }
 }
 

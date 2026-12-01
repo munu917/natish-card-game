@@ -286,6 +286,7 @@ class RoomViewModel(
             }.collectLatest { (room, hand) ->
                 if (room != null &&
                     hand != null &&
+                    !room.nareshCourt &&
                     room.phase == "TRICK_PLAYING" &&
                     room.currentTurnUid == currentUserId &&
                     room.currentTrick.isEmpty() &&

@@ -67,6 +67,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -288,7 +289,16 @@ fun GameTableScreen(
     Scaffold(
         containerColor = EmeraldAbyss,
         contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = EmeraldCardSurface,
+                    contentColor = CreamText,
+                    actionColor = GoldChampagne
+                )
+            }
+        }
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -472,7 +482,16 @@ fun OfflineGameTableScreen(
     Scaffold(
         containerColor = EmeraldAbyss,
         contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = EmeraldCardSurface,
+                    contentColor = CreamText,
+                    actionColor = GoldChampagne
+                )
+            }
+        }
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -583,8 +602,9 @@ private fun PlayableCourtPieceTableContent(
 ) {
     val myCards = gameState.handForSeat(mySeatIndex)
     val selectedCard = myCards.firstOrNull { it.id == selectedCardId }
-    val isMyTurn = gameState.currentTurnSeatIndex == mySeatIndex
-    val canRevealTrumpNow = !isDealingTransition && CourtPieceEngine.canRevealTrump(gameState, mySeatIndex)
+    val isObserver = CourtPieceEngine.isSeatObserver(gameState, mySeatIndex)
+    val isMyTurn = !isObserver && gameState.currentTurnSeatIndex == mySeatIndex
+    val canRevealTrumpNow = !isDealingTransition && !isObserver && CourtPieceEngine.canRevealTrump(gameState, mySeatIndex)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -691,6 +711,30 @@ private fun PlayableCourtPieceTableContent(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                             )
                         }
+                    }
+                }
+
+                if (isObserver && gameState.phase == GamePhase.TRICK_PLAYING) {
+                    val chooserName = gameState.seats
+                        .firstOrNull { it.seatIndex == gameState.bidderSeatIndex }
+                        ?.displayName
+                        ?.ifBlank { CourtPieceEngine.seatCode(gameState.bidderSeatIndex, gameState.playerCount) }
+                        ?: CourtPieceEngine.seatCode(gameState.bidderSeatIndex, gameState.playerCount)
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = EmeraldCardSurface.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .testTag("nc_observer_banner")
+                    ) {
+                        Text(
+                            text = "Observer — $chooserName is playing Naresh Court solo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoldChampagne,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
                     }
                 }
 
@@ -1141,10 +1185,12 @@ private fun PlayableTableArena(
             val podW = if (isYou) youPodW else oppPodW
             val podH = if (isYou) youPodH else oppPodH
 
+            val isSeatObserver = CourtPieceEngine.isSeatObserver(gameState, seatIdx)
             val roleBadge = when {
                 gameState.phase == GamePhase.NORMAL_AUCTION && seatIdx in gameState.passedAuctionSeats -> "PASS"
                 gameState.phase == GamePhase.NORMAL_AUCTION && gameState.highestBidderSeatIndex == seatIdx ->
                     "BID ${gameState.highestBid?.label.orEmpty()}"
+                isSeatObserver -> "OBS"
                 gameState.isNareshCourt && gameState.bidderSeatIndex == seatIdx -> "NC"
                 !gameState.isNareshCourt && gameState.bidderSeatIndex == seatIdx ->
                     "BID ${gameState.finalBid?.label.orEmpty()}"
@@ -1174,7 +1220,8 @@ private fun PlayableTableArena(
                     seatIndex = seatIdx,
                     playerCount = gameState.playerCount,
                     seat = seatWithCount,
-                    isTurn = gameState.currentTurnSeatIndex == seatIdx &&
+                    isTurn = !isSeatObserver &&
+                        gameState.currentTurnSeatIndex == seatIdx &&
                         gameState.phase != GamePhase.NARESH_COURT_DECISION &&
                         gameState.phase != GamePhase.HAND_FINISHED &&
                         gameState.phase != GamePhase.MATCH_OVER,
@@ -1271,7 +1318,10 @@ private fun PlayableSeatPod(
                 }
                 if (roleBadge != null && roleBadge != "D") {
                     Spacer(modifier = Modifier.width(3.dp))
-                    TeamBadgeChip(label = roleBadge, color = StatusOnline)
+                    TeamBadgeChip(
+                        label = roleBadge,
+                        color = if (roleBadge == "OBS" || roleBadge == "PASS") MutedSage else StatusOnline
+                    )
                 }
                 if (micEnabled || isLocallyMuted) {
                     Spacer(modifier = Modifier.width(4.dp))
@@ -1345,7 +1395,7 @@ private fun PlayableSeatPod(
                     if (roleBadge != null) {
                         TeamBadgeChip(
                             label = roleBadge,
-                            color = if (roleBadge == "PASS") MutedSage else GoldChampagne
+                            color = if (roleBadge == "PASS" || roleBadge == "OBS") MutedSage else GoldChampagne
                         )
                     }
                 }
@@ -1662,57 +1712,110 @@ private fun PlayableRightControlRail(
                 }
             }
 
-            // Bottom Thumb Zone: Play Selected Card CTA
-            val canPlayNow = gameState.phase == GamePhase.TRICK_PLAYING && isMyTurn && selectedCard != null && !isActionLoading
-            if (selectedCard != null) {
-                Button(
-                    onClick = { onPlaySelectedCard(selectedCard) },
-                    enabled = canPlayNow,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = GoldRoyal,
-                        contentColor = EmeraldAbyss,
-                        disabledContainerColor = EmeraldCardSurface,
-                        disabledContentColor = MutedSage.copy(alpha = 0.55f)
-                    ),
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("play_selected_card_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "Play selected card",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(3.dp))
+            // Bottom Thumb Zone: Play Selected Card CTA + Rule Cue
+            val isObserver = CourtPieceEngine.isSeatObserver(gameState, mySeatIndex)
+            val isNcFirstTrickAfterJoker = gameState.phase == GamePhase.TRICK_PLAYING &&
+                isMyTurn &&
+                !isObserver &&
+                gameState.isNareshCourt &&
+                gameState.totalTricksPlayed == 0 &&
+                gameState.currentTrick.firstOrNull()?.card?.joker == true
+            val hasSpadesForNc = isNcFirstTrickAfterJoker &&
+                gameState.handForSeat(mySeatIndex).any { !it.joker && it.cardSuit() == CardSuit.SPADES }
+            val validationError = if (gameState.phase == GamePhase.TRICK_PLAYING &&
+                selectedCard != null &&
+                (isMyTurn || isObserver)
+            ) {
+                CourtPieceEngine.validateCardPlay(gameState, mySeatIndex, selectedCard)
+            } else {
+                null
+            }
+            val canAttemptPlay = gameState.phase == GamePhase.TRICK_PLAYING &&
+                (isMyTurn || isObserver) &&
+                selectedCard != null &&
+                !isActionLoading
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                if (isNcFirstTrickAfterJoker) {
                     Text(
-                        text = if (selectedCard.joker) "Joker" else "${selectedCard.rank}${selectedCard.cardSuit().symbol}",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.ExtraBold,
+                        text = if (hasSpadesForNc) "NC: Follow ♠" else "Void ♠: Any card",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GoldChampagne,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                } else if (validationError != null) {
+                    Text(
+                        text = if (isObserver) "Observer only" else "Illegal move",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StatusReconnecting,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
                 }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = when {
-                            gameState.phase != GamePhase.TRICK_PLAYING ->
-                                gameState.phase.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
-                            isMyTurn -> "Tap a card"
-                            else -> "Wait turn"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isMyTurn) GoldChampagne else MutedSage,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2
-                    )
+
+                if (selectedCard != null) {
+                    Button(
+                        onClick = { onPlaySelectedCard(selectedCard) },
+                        enabled = canAttemptPlay,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (validationError != null) EmeraldCardSurface else GoldRoyal,
+                            contentColor = if (validationError != null) StatusReconnecting else EmeraldAbyss,
+                            disabledContainerColor = EmeraldCardSurface,
+                            disabledContentColor = MutedSage.copy(alpha = 0.55f)
+                        ),
+                        border = if (validationError != null) BorderStroke(1.dp, StatusReconnecting.copy(alpha = 0.7f)) else null,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("play_selected_card_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Play selected card",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = if (selectedCard.joker) "Joker" else "${selectedCard.rank}${selectedCard.cardSuit().symbol}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = when {
+                                gameState.phase != GamePhase.TRICK_PLAYING ->
+                                    gameState.phase.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+                                isObserver -> "Observer\n(NC Solo)"
+                                isMyTurn -> if (gameState.isNareshCourt && gameState.totalTricksPlayed == 0 && gameState.currentTrick.isEmpty()) {
+                                    "Lead Joker"
+                                } else {
+                                    "Tap a card"
+                                }
+                                else -> "Wait turn"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isMyTurn) GoldChampagne else MutedSage,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2
+                        )
+                    }
                 }
             }
         }

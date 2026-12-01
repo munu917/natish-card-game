@@ -77,4 +77,58 @@ class CourtPieceBotAiTest {
             }
         }
     }
+
+    @Test
+    fun botAiCompletesNareshCourtIn4PAnd6PWithoutObserverTurns() {
+        for (playerCount in listOf(4, 6)) {
+            val deck = CourtPieceEngine.buildDeck(playerCount).filterNot { it.joker }
+            val jokerCard = com.example.data.model.PlayingCard(
+                id = "JOKER",
+                suit = com.example.data.model.CardSuit.NONE.name,
+                rank = "JOKER",
+                joker = true
+            )
+            // Give seat 0 Joker + Aces/Kings so chooser is strong, distributed evenly
+            val seat0Cards = listOf(jokerCard) + deck.take(7)
+            val rest = deck.drop(7)
+            val hands = mutableMapOf(0 to CourtPieceEngine.sortHandForDisplay(seat0Cards))
+            var cursor = 0
+            for (seat in 1 until playerCount) {
+                hands[seat] = CourtPieceEngine.sortHandForDisplay(rest.subList(cursor, cursor + 8))
+                cursor += 8
+            }
+
+            val base = CourtPieceGameState(
+                playerCount = playerCount,
+                seats = makeSeats(playerCount),
+                phase = GamePhase.NARESH_COURT_DECISION,
+                currentTurnSeatIndex = 0,
+                jokerHolderSeatIndex = 0,
+                bidderSeatIndex = 1,
+                finalBid = BidLevel.FIVE,
+                finalBidTarget = 5,
+                hands = hands
+            )
+            var state = (CourtPieceEngine.decideNareshCourt(base, 0, chooseNareshCourt = true) as EngineResult.Success).state
+
+            var steps = 0
+            while (state.phase == GamePhase.TRICK_PLAYING && steps < 100) {
+                steps++
+                val seat = state.currentTurnSeatIndex
+                assertTrue(!CourtPieceEngine.isSeatObserver(state, seat))
+                val action = CourtPieceBotAi.decideNextAction(state, seat)
+                assertTrue(action is BotAction.PlayCard)
+                val cardId = (action as BotAction.PlayCard).cardId
+                val res = CourtPieceEngine.playCard(state, seat, cardId)
+                assertTrue("NC bot play failed in ${playerCount}P: $res", res is EngineResult.Success)
+                state = (res as EngineResult.Success).state
+            }
+
+            assertEquals(GamePhase.HAND_FINISHED, state.phase)
+            // Teammate observers on Team A (seats 2, 4) never played a card
+            for (obs in 2 until playerCount step 2) {
+                assertEquals(8, state.handForSeat(obs).size)
+            }
+        }
+    }
 }

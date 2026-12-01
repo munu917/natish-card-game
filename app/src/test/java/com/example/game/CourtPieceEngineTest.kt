@@ -525,4 +525,179 @@ class CourtPieceEngineTest {
         assertEquals(1, s.teamBTricks)
         assertEquals(1, s.lastTrickWinnerSeatIndex)
     }
+
+    @Test
+    fun jokerAllowedInNormalNonLeadTrickWhenNotRevealingTrump() {
+        val state = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 0,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.HEARTS,
+            trumpRevealed = false,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.CLUBS, "7")),
+                1 to listOf(joker(), card(CardSuit.DIAMONDS, "8")),
+                2 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.DIAMONDS, "9")),
+                3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.CLUBS, "8"))
+            )
+        )
+        var s = (CourtPieceEngine.playCard(state, 0, "SA") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 1, "JOKER") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 2, "S9") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 3, "S10") as EngineResult.Success).state
+
+        assertEquals(1, s.teamBTricks)
+        assertEquals(1, s.lastTrickWinnerSeatIndex)
+    }
+
+    @Test
+    fun jokerTrumpRevealerCannotPlayJokerInRevealTrickWithExactMessage() {
+        val base = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 0,
+            bidderSeatIndex = 1,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.JOKER,
+            trumpRevealed = false,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.DIAMONDS, "7")),
+                1 to listOf(card(CardSuit.CLUBS, "K"), joker()),
+                2 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.DIAMONDS, "8")),
+                3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.DIAMONDS, "9"))
+            )
+        )
+
+        var s = (CourtPieceEngine.playCard(base, 0, "SA") as EngineResult.Success).state
+        s = (CourtPieceEngine.revealTrump(s, 1) as EngineResult.Success).state
+
+        val badJoker = CourtPieceEngine.playCard(s, 1, "JOKER")
+        assertTrue(badJoker is EngineResult.InvalidMove)
+        assertEquals(
+            CourtPieceEngine.INVALID_JOKER_REVEAL_TRICK_MESSAGE,
+            (badJoker as EngineResult.InvalidMove).message
+        )
+        assertTrue(CourtPieceEngine.playCard(s, 1, "CK") is EngineResult.Success)
+    }
+
+    @Test
+    fun nareshCourt4PTeammateIsObserverSkippedAndOpponentsFollowSpadesOrSluffWhenVoid() {
+        // 4P: seat 0 = P1 (Team A), seat 1 = P4 (Team B), seat 2 = P3 (Team A), seat 3 = P2 (Team B)
+        // Seat 1 declares Naresh Court -> Seat 3 (Team B teammate) becomes observer!
+        // Active players: 1 (NC chooser), 2 (Team A), 0 (Team A).
+        val base = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.NARESH_COURT_DECISION,
+            currentTurnSeatIndex = 1,
+            jokerHolderSeatIndex = 1,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.HEARTS, "A"), card(CardSuit.DIAMONDS, "K")), // Void in Spades
+                1 to listOf(joker(), card(CardSuit.SPADES, "A")),
+                2 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.HEARTS, "K")),  // Holds Spades
+                3 to listOf(card(CardSuit.SPADES, "K"), card(CardSuit.CLUBS, "Q"))    // Observer teammate
+            )
+        )
+
+        var s = (CourtPieceEngine.decideNareshCourt(base, 1, chooseNareshCourt = true) as EngineResult.Success).state
+        assertTrue(s.isNareshCourt)
+        assertEquals(1, s.currentTurnSeatIndex)
+        assertTrue(CourtPieceEngine.isSeatObserver(s, 3))
+        assertFalse(CourtPieceEngine.isSeatObserver(s, 1))
+        assertFalse(CourtPieceEngine.isSeatObserver(s, 0))
+        assertFalse(CourtPieceEngine.isSeatObserver(s, 2))
+        assertTrue(CourtPieceEngine.legalCardsToPlay(s, 3).isEmpty())
+
+        // Observer teammate cannot play any card
+        val observerAttempt = CourtPieceEngine.playCard(s, 3, "SK")
+        assertTrue(observerAttempt is EngineResult.InvalidMove)
+        assertEquals(CourtPieceEngine.INVALID_NC_OBSERVER_MESSAGE, (observerAttempt as EngineResult.InvalidMove).message)
+
+        // Chooser must lead Joker on Trick 1 (non-Joker blocked)
+        val nonJokerLead = CourtPieceEngine.playCard(s, 1, "SA")
+        assertTrue(nonJokerLead is EngineResult.InvalidMove)
+        assertEquals(CourtPieceEngine.INVALID_NC_JOKER_LEAD_MESSAGE, (nonJokerLead as EngineResult.InvalidMove).message)
+
+        s = (CourtPieceEngine.playCard(s, 1, "JOKER") as EngineResult.Success).state
+        // Next active anticlockwise seat is 2
+        assertEquals(2, s.currentTurnSeatIndex)
+
+        // Seat 2 holds S9 + HK -> must play Spade!
+        val nonSpadeAttempt = CourtPieceEngine.playCard(s, 2, "HK")
+        assertTrue(nonSpadeAttempt is EngineResult.InvalidMove)
+        assertEquals(CourtPieceEngine.INVALID_NC_FOLLOW_SPADES_MESSAGE, (nonSpadeAttempt as EngineResult.InvalidMove).message)
+        s = (CourtPieceEngine.playCard(s, 2, "S9") as EngineResult.Success).state
+
+        // Seat 3 is observer -> skipped straight to Seat 0!
+        assertEquals(0, s.currentTurnSeatIndex)
+
+        // Seat 0 has NO Spades -> can play any suit (e.g., Diamonds K)
+        s = (CourtPieceEngine.playCard(s, 0, "DK") as EngineResult.Success).state
+
+        // Trick 1 complete with 3 cards (active players only), won by Seat 1 (Joker)
+        assertEquals(1, s.teamBTricks)
+        assertEquals(1, s.lastTrickWinnerSeatIndex)
+        assertEquals(1, s.currentTurnSeatIndex)
+        // Observer still has untouched cards
+        assertEquals(2, s.handForSeat(3).size)
+    }
+
+    @Test
+    fun nareshCourt6PCompletesAll8TricksWith4ActivePlayersAnd2Observers() {
+        // 6P: seats 0, 2, 4 = Team A; seats 1, 3, 5 = Team B.
+        // Seat 0 declares NC -> seats 2 and 4 are observers! Active seats = 0, 1, 3, 5.
+        val deck = CourtPieceEngine.buildDeck(6).filterNot { it.joker }
+        val teamA0 = listOf(joker()) + deck.filter { it.cardSuit() == CardSuit.SPADES }.take(7)
+        val remaining = deck.filterNot { c -> teamA0.any { it.id == c.id } }
+
+        val hands = mapOf(
+            0 to teamA0,
+            1 to remaining.subList(0, 8),
+            2 to remaining.subList(8, 16),  // Observer
+            3 to remaining.subList(16, 24),
+            4 to remaining.subList(24, 32), // Observer
+            5 to remaining.subList(32, 40)
+        )
+
+        var s = CourtPieceGameState(
+            playerCount = 6,
+            seats = seats6(),
+            phase = GamePhase.NARESH_COURT_DECISION,
+            currentTurnSeatIndex = 0,
+            jokerHolderSeatIndex = 0,
+            bidderSeatIndex = 1,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hands = hands
+        )
+
+        s = (CourtPieceEngine.decideNareshCourt(s, 0, chooseNareshCourt = true) as EngineResult.Success).state
+        assertEquals(4, CourtPieceEngine.activeTrickSeatsCount(s))
+        assertTrue(CourtPieceEngine.isSeatObserver(s, 2))
+        assertTrue(CourtPieceEngine.isSeatObserver(s, 4))
+
+        var safety = 0
+        while (s.phase == GamePhase.TRICK_PLAYING && safety < 60) {
+            safety++
+            val turn = s.currentTurnSeatIndex
+            assertFalse("Observer seat $turn should never receive a turn", CourtPieceEngine.isSeatObserver(s, turn))
+            val legal = CourtPieceEngine.legalCardsToPlay(s, turn)
+            assertTrue("Active seat $turn should always have legal cards", legal.isNotEmpty())
+            val picked = legal.maxBy { if (it.joker) 100 else CourtPieceEngine.rankStrength(it.rank) }
+            s = (CourtPieceEngine.playCard(s, turn, picked.id) as EngineResult.Success).state
+        }
+
+        assertEquals(GamePhase.HAND_FINISHED, s.phase)
+        assertEquals(8, s.handForSeat(2).size)
+        assertEquals(8, s.handForSeat(4).size)
+    }
 }

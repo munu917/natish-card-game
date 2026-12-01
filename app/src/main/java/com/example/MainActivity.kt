@@ -1,10 +1,17 @@
 package com.example
 
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -63,8 +70,12 @@ import com.example.data.repository.CourtPieceRepository
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.GameTableScreen
 import com.example.ui.screens.GameTableShowcaseScreen
+import com.example.ui.screens.InstallPermissionExplanationDialog
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.OfflineGameTableScreen
+import com.example.ui.screens.UpdateAvailableDialog
+import com.example.ui.screens.UpdateDownloadProgressDialog
+import com.example.ui.screens.UpdateErrorDialog
 import com.example.ui.screens.WaitingRoomScreen
 import com.example.ui.theme.CourtPieceTheme
 import com.example.ui.theme.CreamText
@@ -74,13 +85,21 @@ import com.example.ui.theme.EmeraldFelt
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.GoldRoyal
 import com.example.ui.theme.MutedSage
+import com.example.ui.viewmodel.AppUpdateViewModel
 import com.example.ui.viewmodel.LobbyViewModel
 import com.example.ui.viewmodel.RoomViewModel
+import com.example.update.AndroidApkVerifier
+import com.example.update.AppUpdateRepository
+import com.example.update.GitHubHttpUpdateTransport
+import com.example.update.InstalledAppVersion
+import com.example.update.UpdateSettingsStore
+import com.example.update.UpdateUiState
 import com.example.voice.RoomVoiceEngine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import java.io.File
 
 const val ROUTE_LOBBY = "lobby"
 const val ROUTE_ROOM = "room/{roomId}"
@@ -102,6 +121,70 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppContent(auth: FirebaseAuth = Firebase.auth) {
+    val context = LocalContext.current
+    val updateViewModel: AppUpdateViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val installedVersion = InstalledAppVersion(
+                    packageName = BuildConfig.APPLICATION_ID,
+                    versionCode = BuildConfig.VERSION_CODE.toLong(),
+                    versionName = BuildConfig.VERSION_NAME
+                )
+                val updatesDir = File(app.cacheDir, "updates")
+                val repository = AppUpdateRepository(
+                    transport = GitHubHttpUpdateTransport(),
+                    apkVerifier = AndroidApkVerifier(app),
+                    updatesCacheDir = updatesDir,
+                    installedVersion = installedVersion
+                )
+                AppUpdateViewModel(
+                    repository = repository,
+                    settingsStore = UpdateSettingsStore(app),
+                    installedVersion = installedVersion,
+                    canRequestPackageInstalls = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            app.packageManager.canRequestPackageInstalls()
+                        } else {
+                            true
+                        }
+                    }
+                )
+            }
+        }
+    )
+
+    val updateUiState by updateViewModel.uiState.collectAsStateWithLifecycle()
+    val pendingInstallFile by updateViewModel.pendingInstallFile.collectAsStateWithLifecycle()
+
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        updateViewModel.onPermissionSettingsReturned()
+    }
+
+    LaunchedEffect(updateViewModel) {
+        updateViewModel.checkOnLaunchIfNeeded()
+    }
+
+    LaunchedEffect(pendingInstallFile) {
+        val apkFile = pendingInstallFile ?: return@LaunchedEffect
+        updateViewModel.consumePendingInstallFile()
+        runCatching {
+            val authority = "${context.packageName}.fileprovider"
+            val apkUri = FileProvider.getUriForFile(context, authority, apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(installIntent)
+        }.onFailure { err ->
+            updateViewModel.onInstallerLaunchFailed(
+                err.localizedMessage ?: "Unable to open Android package installer."
+            )
+        }
+    }
+
     var startupState by remember(auth) { mutableStateOf<StartupAuthState>(StartupAuthState.Checking) }
     var verifiedUid by remember(auth) { mutableStateOf<String?>(null) }
     var startupAuthError by remember(auth) { mutableStateOf<String?>(null) }
@@ -170,10 +253,57 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
                 AuthenticatedNavHost(
                     currentUserId = uid,
                     defaultDisplayName = defaultName,
-                    auth = auth
+                    auth = auth,
+                    updateUiState = updateUiState,
+                    onCheckForUpdates = { updateViewModel.checkManually() },
+                    onOpenAvailableUpdate = { updateViewModel.reopenAvailableUpdateDialog() },
+                    onSaveUpdateSettings = { repo, manifestUrl ->
+                        updateViewModel.saveUpdateSettings(repo, manifestUrl)
+                    }
                 )
             }
         }
+    }
+
+    val availableManifest = updateUiState.availableManifest
+    if (updateUiState.showUpdateDialog && availableManifest != null) {
+        UpdateAvailableDialog(
+            manifest = availableManifest,
+            installedVersionName = updateUiState.installedVersion.versionName,
+            onUpdateNow = { updateViewModel.startUpdateDownload() },
+            onLater = { updateViewModel.dismissUpdateDialog() }
+        )
+    }
+
+    if (updateUiState.isDownloading || updateUiState.isVerifying) {
+        UpdateDownloadProgressDialog(
+            uiState = updateUiState,
+            onCancel = { updateViewModel.cancelDownload() }
+        )
+    }
+
+    if (updateUiState.showPermissionExplanation) {
+        InstallPermissionExplanationDialog(
+            onOpenSettings = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                    installPermissionLauncher.launch(intent)
+                } else {
+                    updateViewModel.onPermissionSettingsReturned()
+                }
+            },
+            onLater = { updateViewModel.dismissPermissionExplanation() }
+        )
+    }
+
+    updateUiState.errorMessage?.let { errorMsg ->
+        UpdateErrorDialog(
+            message = errorMsg,
+            onDismiss = { updateViewModel.clearErrorMessage() }
+        )
     }
 }
 
@@ -233,7 +363,11 @@ private fun StartupAuthLoadingScreen() {
 private fun AuthenticatedNavHost(
     currentUserId: String,
     defaultDisplayName: String,
-    auth: FirebaseAuth = Firebase.auth
+    auth: FirebaseAuth = Firebase.auth,
+    updateUiState: UpdateUiState,
+    onCheckForUpdates: () -> Unit,
+    onOpenAvailableUpdate: () -> Unit,
+    onSaveUpdateSettings: (String, String) -> Unit
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -282,7 +416,11 @@ private fun AuthenticatedNavHost(
                 },
                 onSignOut = {
                     signOutUser(credentialManager, scope, auth)
-                }
+                },
+                updateUiState = updateUiState,
+                onCheckForUpdates = onCheckForUpdates,
+                onOpenAvailableUpdate = onOpenAvailableUpdate,
+                onSaveUpdateSettings = onSaveUpdateSettings
             )
         }
 

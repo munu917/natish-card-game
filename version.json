@@ -1,0 +1,7 @@
+{
+  "versionCode": 2,
+  "versionName": "1.1",
+  "apkUrl": "https://github.com/munu917/natish-card-game/releases/download/v1.1/Natish-Card-Game-v1.1.apk",
+  "releaseNotes": "- Joker rules corrected.\n- Naresh Court solo-hand rules added.\n- NC first-trick Joker and Spade-following rules added.\n- In-app update support added.",
+  "sha256": ""
+}

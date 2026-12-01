@@ -1209,7 +1209,7 @@ class CourtPieceRepository(
                             "revealedThisTrickByCaller" to false,
                             "currentTurnSeatIndex" to mySeat.seatIndex,
                             "currentTurnUid" to uid,
-                            "statusMessage" to "${mySeat.displayName} declared Naresh Court! Must lead Trick 1 with the Joker.",
+                            "statusMessage" to "${mySeat.displayName} declared Naresh Court (solo vs opponents)! Must lead Trick 1 with the Joker.",
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )

@@ -15,6 +15,9 @@ sealed interface BotAction {
 object CourtPieceBotAi {
 
     fun decideNextAction(state: CourtPieceGameState, seatIndex: Int): BotAction {
+        if (CourtPieceEngine.isSeatObserver(state, seatIndex)) {
+            error("Observer seat $seatIndex cannot act during Naresh Court.")
+        }
         return when (state.phase) {
             GamePhase.NORMAL_AUCTION -> BotAction.Bid(chooseAuctionBid(state, seatIndex))
             GamePhase.TRUMP_SELECTION -> BotAction.SelectTrump(chooseTrump(state, seatIndex))
