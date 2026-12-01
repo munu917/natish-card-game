@@ -1,5 +1,6 @@
 <resources>
-    <string name="app_name">Court Piece</string>
+    <string name="app_name">NATISH</string>
     <string name="update_github_repo" translatable="false">munu917/natish-card-game</string>
     <string name="update_manifest_url" translatable="false"></string>
+    <string name="splash_logo_description">MUNU_EDITZ</string>
 </resources>

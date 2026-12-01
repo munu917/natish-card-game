@@ -11,6 +11,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -68,6 +72,7 @@ import com.example.data.model.UiState
 import com.example.data.network.NetworkMonitor
 import com.example.data.repository.CourtPieceRepository
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.BrandingSplashScreen
 import com.example.ui.screens.GameTableScreen
 import com.example.ui.screens.GameTableShowcaseScreen
 import com.example.ui.screens.InstallPermissionExplanationDialog
@@ -99,6 +104,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 import java.io.File
 
 const val ROUTE_LOBBY = "lobby"
@@ -222,91 +228,112 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
         }
     }
 
-    when (val state = startupState) {
-        is StartupAuthState.Checking -> {
-            StartupAuthLoadingScreen()
+    var showBrandingSplash by rememberSaveable { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        if (showBrandingSplash) {
+            delay(1700L)
+            showBrandingSplash = false
         }
-        is StartupAuthState.Unauthenticated -> {
-            val offlineCount = unauthOfflinePlayerCount
-            if (offlineCount != null) {
-                OfflineGameTableScreen(
-                    playerCount = offlineCount,
-                    humanDisplayName = "You",
-                    onNavigateBack = { unauthOfflinePlayerCount = null }
-                )
-            } else {
-                AuthScreen(
-                    onAuthSuccess = { user ->
-                        verifiedUid = user.uid
-                        unauthOfflinePlayerCount = null
-                        startupAuthError = null
-                        startupState = StartupAuthState.Authenticated(user)
-                    },
-                    onPlayOffline = { count -> unauthOfflinePlayerCount = count },
-                    initialErrorMessage = startupAuthError,
-                    auth = auth
-                )
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (val state = startupState) {
+            is StartupAuthState.Checking -> {
+                StartupAuthLoadingScreen()
             }
-        }
-        is StartupAuthState.Authenticated -> {
-            val user = state.user
-            val uid = user.uid
-            val defaultName = user.displayName?.takeIf { it.isNotBlank() } ?: "Royal Player"
-            key(uid) {
-                AuthenticatedNavHost(
-                    currentUserId = uid,
-                    defaultDisplayName = defaultName,
-                    auth = auth,
-                    updateUiState = updateUiState,
-                    onCheckForUpdates = { updateViewModel.checkManually() },
-                    onOpenAvailableUpdate = { updateViewModel.reopenAvailableUpdateDialog() },
-                    onSaveUpdateSettings = { repo, manifestUrl ->
-                        updateViewModel.saveUpdateSettings(repo, manifestUrl)
-                    }
-                )
-            }
-        }
-    }
-
-    val availableManifest = updateUiState.availableManifest
-    if (updateUiState.showUpdateDialog && availableManifest != null) {
-        UpdateAvailableDialog(
-            manifest = availableManifest,
-            installedVersionName = updateUiState.installedVersion.versionName,
-            onUpdateNow = { updateViewModel.startUpdateDownload() },
-            onLater = { updateViewModel.dismissUpdateDialog() }
-        )
-    }
-
-    if (updateUiState.isDownloading || updateUiState.isVerifying) {
-        UpdateDownloadProgressDialog(
-            uiState = updateUiState,
-            onCancel = { updateViewModel.cancelDownload() }
-        )
-    }
-
-    if (updateUiState.showPermissionExplanation) {
-        InstallPermissionExplanationDialog(
-            onOpenSettings = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${context.packageName}")
+            is StartupAuthState.Unauthenticated -> {
+                val offlineCount = unauthOfflinePlayerCount
+                if (offlineCount != null) {
+                    OfflineGameTableScreen(
+                        playerCount = offlineCount,
+                        humanDisplayName = "You",
+                        onNavigateBack = { unauthOfflinePlayerCount = null }
                     )
-                    installPermissionLauncher.launch(intent)
                 } else {
-                    updateViewModel.onPermissionSettingsReturned()
+                    AuthScreen(
+                        onAuthSuccess = { user ->
+                            verifiedUid = user.uid
+                            unauthOfflinePlayerCount = null
+                            startupAuthError = null
+                            startupState = StartupAuthState.Authenticated(user)
+                        },
+                        onPlayOffline = { count -> unauthOfflinePlayerCount = count },
+                        initialErrorMessage = startupAuthError,
+                        auth = auth
+                    )
                 }
-            },
-            onLater = { updateViewModel.dismissPermissionExplanation() }
-        )
+            }
+            is StartupAuthState.Authenticated -> {
+                val user = state.user
+                val uid = user.uid
+                val defaultName = user.displayName?.takeIf { it.isNotBlank() } ?: "Royal Player"
+                key(uid) {
+                    AuthenticatedNavHost(
+                        currentUserId = uid,
+                        defaultDisplayName = defaultName,
+                        auth = auth,
+                        updateUiState = updateUiState,
+                        onCheckForUpdates = { updateViewModel.checkManually() },
+                        onOpenAvailableUpdate = { updateViewModel.reopenAvailableUpdateDialog() },
+                        onSaveUpdateSettings = { repo, manifestUrl ->
+                            updateViewModel.saveUpdateSettings(repo, manifestUrl)
+                        }
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showBrandingSplash,
+            enter = EnterTransition.None,
+            exit = fadeOut(animationSpec = tween(durationMillis = 450))
+        ) {
+            BrandingSplashScreen()
+        }
     }
 
-    updateUiState.errorMessage?.let { errorMsg ->
-        UpdateErrorDialog(
-            message = errorMsg,
-            onDismiss = { updateViewModel.clearErrorMessage() }
-        )
+    if (!showBrandingSplash) {
+        val availableManifest = updateUiState.availableManifest
+        if (updateUiState.showUpdateDialog && availableManifest != null) {
+            UpdateAvailableDialog(
+                manifest = availableManifest,
+                installedVersionName = updateUiState.installedVersion.versionName,
+                onUpdateNow = { updateViewModel.startUpdateDownload() },
+                onLater = { updateViewModel.dismissUpdateDialog() }
+            )
+        }
+
+        if (updateUiState.isDownloading || updateUiState.isVerifying) {
+            UpdateDownloadProgressDialog(
+                uiState = updateUiState,
+                onCancel = { updateViewModel.cancelDownload() }
+            )
+        }
+
+        if (updateUiState.showPermissionExplanation) {
+            InstallPermissionExplanationDialog(
+                onOpenSettings = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        installPermissionLauncher.launch(intent)
+                    } else {
+                        updateViewModel.onPermissionSettingsReturned()
+                    }
+                },
+                onLater = { updateViewModel.dismissPermissionExplanation() }
+            )
+        }
+
+        updateUiState.errorMessage?.let { errorMsg ->
+            UpdateErrorDialog(
+                message = errorMsg,
+                onDismiss = { updateViewModel.clearErrorMessage() }
+            )
+        }
     }
 }
 
