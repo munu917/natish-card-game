@@ -131,6 +131,7 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
                     versionCode = BuildConfig.VERSION_CODE.toLong(),
                     versionName = BuildConfig.VERSION_NAME
                 )
+                val networkMonitor = NetworkMonitor(app)
                 val updatesDir = File(app.cacheDir, "updates")
                 val repository = AppUpdateRepository(
                     transport = GitHubHttpUpdateTransport(),
@@ -148,7 +149,9 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
                         } else {
                             true
                         }
-                    }
+                    },
+                    connectivityFlow = networkMonitor.observeConnectivity(),
+                    isNetworkConnected = { networkMonitor.isCurrentlyConnected() }
                 )
             }
         }

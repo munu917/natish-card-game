@@ -15,7 +15,13 @@ private val Context.updateSettingsDataStore: DataStore<Preferences> by preferenc
     name = "natish_update_settings"
 )
 
-class UpdateSettingsStore(context: Context) {
+interface UpdateSettingsSource {
+    val settingsFlow: Flow<UpdateSettings>
+    suspend fun getSettings(): UpdateSettings
+    suspend fun saveSettings(githubRepoInput: String, customManifestUrlInput: String): Result<UpdateSettings>
+}
+
+class UpdateSettingsStore(context: Context) : UpdateSettingsSource {
 
     private val appContext = context.applicationContext
     private val defaultRepo = appContext.getString(R.string.update_github_repo).trim()
@@ -26,7 +32,7 @@ class UpdateSettingsStore(context: Context) {
         val CUSTOM_MANIFEST_URL = stringPreferencesKey("custom_manifest_url")
     }
 
-    val settingsFlow: Flow<UpdateSettings> = appContext.updateSettingsDataStore.data.map { prefs ->
+    override val settingsFlow: Flow<UpdateSettings> = appContext.updateSettingsDataStore.data.map { prefs ->
         val storedRepo = prefs[Keys.GITHUB_REPO]?.trim().orEmpty()
         val storedManifestUrl = prefs[Keys.CUSTOM_MANIFEST_URL]?.trim().orEmpty()
         UpdateSettings(
@@ -35,9 +41,9 @@ class UpdateSettingsStore(context: Context) {
         )
     }
 
-    suspend fun getSettings(): UpdateSettings = settingsFlow.first()
+    override suspend fun getSettings(): UpdateSettings = settingsFlow.first()
 
-    suspend fun saveSettings(githubRepoInput: String, customManifestUrlInput: String): Result<UpdateSettings> {
+    override suspend fun saveSettings(githubRepoInput: String, customManifestUrlInput: String): Result<UpdateSettings> {
         val trimmedRepo = githubRepoInput.trim()
         val trimmedManifestUrl = customManifestUrlInput.trim()
 

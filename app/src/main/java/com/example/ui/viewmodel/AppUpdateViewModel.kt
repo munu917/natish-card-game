@@ -6,21 +6,26 @@ import com.example.update.AppUpdateRepository
 import com.example.update.InstalledAppVersion
 import com.example.update.UpdateCheckOutcome
 import com.example.update.UpdateDownloadOutcome
-import com.example.update.UpdateSettingsStore
+import com.example.update.UpdateSettingsSource
 import com.example.update.UpdateUiState
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 
 class AppUpdateViewModel(
     private val repository: AppUpdateRepository,
-    private val settingsStore: UpdateSettingsStore,
+    private val settingsStore: UpdateSettingsSource,
     installedVersion: InstalledAppVersion,
-    private val canRequestPackageInstalls: () -> Boolean
+    private val canRequestPackageInstalls: () -> Boolean,
+    connectivityFlow: Flow<Boolean> = emptyFlow(),
+    private val isNetworkConnected: () -> Boolean = { true }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(UpdateUiState(installedVersion = installedVersion))
@@ -29,7 +34,10 @@ class AppUpdateViewModel(
     private val _pendingInstallFile = MutableStateFlow<File?>(null)
     val pendingInstallFile: StateFlow<File?> = _pendingInstallFile.asStateFlow()
 
-    private var hasAutoCheckedOnLaunch = false
+    private var hasAttemptedAutoCheck = false
+    private var hasCompletedAutoCheck = false
+    private var isAutoCheckInFlight = false
+    private var autoCheckJob: Job? = null
     private var downloadJob: Job? = null
 
     init {
@@ -38,46 +46,88 @@ class AppUpdateViewModel(
                 _uiState.update { it.copy(settings = settings) }
             }
         }
-    }
-
-    fun checkOnLaunchIfNeeded() {
-        if (hasAutoCheckedOnLaunch) return
-        hasAutoCheckedOnLaunch = true
-
         viewModelScope.launch {
-            val settings = settingsStore.getSettings()
-            _uiState.update { it.copy(settings = settings) }
-            if (settings.githubRepo.isBlank() && settings.customManifestUrl.isBlank()) {
-                return@launch
-            }
-            when (val outcome = repository.checkForUpdate(settings)) {
-                is UpdateCheckOutcome.UpdateAvailable -> {
-                    _uiState.update {
-                        it.copy(
-                            availableManifest = outcome.manifest,
-                            showUpdateDialog = true,
-                            lastStatusMessage = "Update v${outcome.manifest.versionName} is available."
-                        )
-                    }
-                }
-                is UpdateCheckOutcome.UpToDate -> {
-                    _uiState.update {
-                        it.copy(
-                            availableManifest = null,
-                            lastStatusMessage = "Up to date (v${outcome.installed.versionName})."
-                        )
-                    }
-                }
-                is UpdateCheckOutcome.NotConfigured,
-                is UpdateCheckOutcome.Error -> {
-                    // Launch checks never block the lobby or surface noisy errors when offline.
+            connectivityFlow.collect { connected ->
+                if (connected && hasAttemptedAutoCheck && !hasCompletedAutoCheck) {
+                    checkOnLaunchIfNeeded()
                 }
             }
         }
     }
 
+    fun checkOnLaunchIfNeeded() {
+        hasAttemptedAutoCheck = true
+        if (hasCompletedAutoCheck || isAutoCheckInFlight || _uiState.value.isChecking) return
+
+        if (!isNetworkConnected()) {
+            _uiState.update { state ->
+                if (state.lastStatusMessage == null) {
+                    state.copy(lastStatusMessage = "Waiting for internet connection to check for updates.")
+                } else {
+                    state
+                }
+            }
+            return
+        }
+
+        isAutoCheckInFlight = true
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val myJob = coroutineContext[Job]
+            try {
+                val settings = settingsStore.getSettings()
+                _uiState.update { it.copy(settings = settings) }
+                if (settings.githubRepo.isBlank() && settings.customManifestUrl.isBlank()) {
+                    hasCompletedAutoCheck = true
+                    return@launch
+                }
+                when (val outcome = repository.checkForUpdate(settings)) {
+                    is UpdateCheckOutcome.UpdateAvailable -> {
+                        hasCompletedAutoCheck = true
+                        _uiState.update {
+                            it.copy(
+                                availableManifest = outcome.manifest,
+                                showUpdateDialog = true,
+                                lastStatusMessage = "Update v${outcome.manifest.versionName} is available."
+                            )
+                        }
+                    }
+                    is UpdateCheckOutcome.UpToDate -> {
+                        hasCompletedAutoCheck = true
+                        _uiState.update {
+                            it.copy(
+                                availableManifest = null,
+                                showUpdateDialog = false,
+                                lastStatusMessage = "Up to date (v${outcome.installed.versionName})."
+                            )
+                        }
+                    }
+                    is UpdateCheckOutcome.NotConfigured -> {
+                        hasCompletedAutoCheck = true
+                    }
+                    is UpdateCheckOutcome.Error -> {
+                        // Keep eligible for automatic retry when connectivity returns; never show an error popup on launch.
+                        _uiState.update {
+                            it.copy(lastStatusMessage = outcome.message)
+                        }
+                    }
+                }
+            } finally {
+                if (autoCheckJob === myJob) {
+                    isAutoCheckInFlight = false
+                    autoCheckJob = null
+                }
+            }
+        }
+        autoCheckJob = job
+        job.start()
+    }
+
     fun checkManually() {
         if (_uiState.value.isChecking || _uiState.value.isDownloading) return
+
+        autoCheckJob?.cancel()
+        autoCheckJob = null
+        isAutoCheckInFlight = false
 
         viewModelScope.launch {
             val settings = settingsStore.getSettings()
@@ -92,6 +142,7 @@ class AppUpdateViewModel(
 
             when (val outcome = repository.checkForUpdate(settings)) {
                 is UpdateCheckOutcome.UpdateAvailable -> {
+                    hasCompletedAutoCheck = true
                     _uiState.update {
                         it.copy(
                             isChecking = false,
@@ -102,15 +153,18 @@ class AppUpdateViewModel(
                     }
                 }
                 is UpdateCheckOutcome.UpToDate -> {
+                    hasCompletedAutoCheck = true
                     _uiState.update {
                         it.copy(
                             isChecking = false,
                             availableManifest = null,
+                            showUpdateDialog = false,
                             lastStatusMessage = "You are on the latest version (v${outcome.installed.versionName})."
                         )
                     }
                 }
                 is UpdateCheckOutcome.NotConfigured -> {
+                    hasCompletedAutoCheck = true
                     _uiState.update {
                         it.copy(
                             isChecking = false,
