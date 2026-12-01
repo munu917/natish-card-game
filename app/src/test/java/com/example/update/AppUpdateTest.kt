@@ -320,4 +320,49 @@ class AppUpdateTest {
         val outcomeV11 = repoForV11.checkForUpdate(UpdateSettings(githubRepo = "munu917/natish-card-game"))
         assertTrue(outcomeV11 is UpdateCheckOutcome.UpToDate)
     }
+
+    @Test
+    fun repositoryDetectsOfficialMunu917ReleaseV12FromV11AndStopsRePromptingOnceInstalled() = runTest {
+        val cacheDir = tempFolder.newFolder("updates_v12")
+        val releaseManifestUrl = "https://github.com/munu917/natish-card-game/releases/latest/download/version.json"
+        val manifestFile = listOf(File("version.json"), File("../version.json")).firstOrNull { it.exists() }
+        assertNotNull("Expected root version.json to exist", manifestFile)
+        val releaseJson = manifestFile!!.readText()
+
+        val transport = FakeUpdateTransport(
+            textResponses = mapOf(releaseManifestUrl to HttpTextResponse(200, releaseJson)),
+            downloadBehavior = { _, dest, progress ->
+                dest.writeBytes(ByteArray(2048))
+                progress(2048L, 2048L)
+            }
+        )
+
+        val repoForV11 = AppUpdateRepository(
+            transport = transport,
+            apkVerifier = FakeApkVerifier(ApkVerificationResult.Valid),
+            updatesCacheDir = cacheDir,
+            installedVersion = installed.copy(versionCode = 2L, versionName = "1.1")
+        )
+        val outcomeV11 = repoForV11.checkForUpdate(UpdateSettings(githubRepo = "munu917/natish-card-game"))
+        assertTrue(outcomeV11 is UpdateCheckOutcome.UpdateAvailable)
+        val manifest = (outcomeV11 as UpdateCheckOutcome.UpdateAvailable).manifest
+        assertEquals(3L, manifest.versionCode)
+        assertEquals("1.2", manifest.versionName)
+        assertEquals(
+            "https://github.com/munu917/natish-card-game/releases/download/v1.2/Natish-Card-Game-v1.2.apk",
+            manifest.apkUrl
+        )
+
+        val dlOutcome = repoForV11.downloadAndVerifyUpdate(manifest, { _, _ -> }, {})
+        assertTrue(dlOutcome is UpdateDownloadOutcome.Verified)
+
+        val repoForV12 = AppUpdateRepository(
+            transport = transport,
+            apkVerifier = FakeApkVerifier(ApkVerificationResult.Valid),
+            updatesCacheDir = cacheDir,
+            installedVersion = installed.copy(versionCode = 3L, versionName = "1.2")
+        )
+        val outcomeV12 = repoForV12.checkForUpdate(UpdateSettings(githubRepo = "munu917/natish-card-game"))
+        assertTrue(outcomeV12 is UpdateCheckOutcome.UpToDate)
+    }
 }
