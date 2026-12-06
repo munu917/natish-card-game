@@ -1,7 +1,7 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2",
-  "apkUrl": "https://github.com/munu917/natish-card-game/releases/download/v1.2/Natish-Card-Game-v1.2.apk",
-  "releaseNotes": "- Automatic update retry when internet connectivity returns.\n- App launcher name updated to NATISH.\n- New NATISH Joker/card launcher icon.\n- MUNU_EDITZ branded launch splash screen.",
+  "versionCode": 4,
+  "versionName": "1.3",
+  "apkUrl": "https://github.com/munu917/natish-card-game/releases/download/v1.3/Natish-Card-Game-v1.3.apk",
+  "releaseNotes": "- Joker can now be played even when holding cards of the led suit (still cannot lead a normal hand or be played in a reveal trick).\n- Compact Naresh Court popup keeping your hand fully visible.\n- Removed large temporary illegal-move notification banners over the table.\n- Added double-tap and swipe-up card playing with smooth hand-to-table animations.\n- Added horizontal card shake, soft error sound, and subtle vibration on illegal moves.",
   "sha256": ""
 }
