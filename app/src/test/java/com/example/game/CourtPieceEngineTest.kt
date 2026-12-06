@@ -700,4 +700,109 @@ class CourtPieceEngineTest {
         assertEquals(8, s.handForSeat(2).size)
         assertEquals(8, s.handForSeat(4).size)
     }
+
+    @Test
+    fun jokerIsPlayableEvenWhenPlayerHoldsLedSuitWhileNormalOffSuitCardsRemainBlocked() {
+        val state = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 0,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.HEARTS,
+            trumpRevealed = false,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.CLUBS, "7")),
+                1 to listOf(card(CardSuit.SPADES, "K"), card(CardSuit.HEARTS, "9"), joker()),
+                2 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.DIAMONDS, "9")),
+                3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.CLUBS, "8"))
+            )
+        )
+
+        val afterLead = (CourtPieceEngine.playCard(state, 0, "SA") as EngineResult.Success).state
+
+        // Seat 1 holds Spades (SK), Hearts (H9), and Joker.
+        val jokerCard = joker()
+        val offSuitCard = card(CardSuit.HEARTS, "9")
+        val ledSuitCard = card(CardSuit.SPADES, "K")
+
+        // Joker must pass validation and be included in legalCardsToPlay even while holding Spades.
+        assertEquals(null, CourtPieceEngine.validateCardPlay(afterLead, 1, jokerCard))
+        assertEquals(null, CourtPieceEngine.validateCardPlay(afterLead, 1, ledSuitCard))
+        assertEquals(
+            "You must follow the led suit (Spades).",
+            CourtPieceEngine.validateCardPlay(afterLead, 1, offSuitCard)
+        )
+
+        val legalIds = CourtPieceEngine.legalCardsToPlay(afterLead, 1).map { it.id }.toSet()
+        assertEquals(setOf("SK", "JOKER"), legalIds)
+
+        // Playing an off-suit normal card is still rejected.
+        val invalidOffSuit = CourtPieceEngine.playCard(afterLead, 1, "H9")
+        assertTrue(invalidOffSuit is EngineResult.InvalidMove)
+        assertEquals("You must follow the led suit (Spades).", (invalidOffSuit as EngineResult.InvalidMove).message)
+
+        // Playing the Joker succeeds and wins the trick.
+        var s = (CourtPieceEngine.playCard(afterLead, 1, "JOKER") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 2, "S9") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 3, "S10") as EngineResult.Success).state
+
+        assertEquals(1, s.teamBTricks)
+        assertEquals(1, s.lastTrickWinnerSeatIndex)
+    }
+
+    @Test
+    fun jokerStillCannotLeadNormalHandAndRevealerStillBlockedInSameTrickWhileLaterFollowerHoldingLedSuitCanPlayJoker() {
+        val state = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 0,
+            bidderSeatIndex = 1,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.HEARTS,
+            trumpRevealed = false,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.CLUBS, "7")),
+                1 to listOf(card(CardSuit.HEARTS, "K"), card(CardSuit.DIAMONDS, "8")), // Void in Spades
+                2 to listOf(card(CardSuit.SPADES, "9"), joker()),                     // Holds Spades + Joker
+                3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.CLUBS, "8"))
+            )
+        )
+
+        // Normal hand: Joker still cannot lead
+        val badLead = CourtPieceEngine.validateCardPlay(
+            state.copy(hands = state.hands + (0 to listOf(joker(), card(CardSuit.SPADES, "A")))),
+            0,
+            joker()
+        )
+        assertEquals(CourtPieceEngine.INVALID_JOKER_LEAD_MESSAGE, badLead)
+
+        // Seat 0 leads Spades A
+        var s = (CourtPieceEngine.playCard(state, 0, "SA") as EngineResult.Success).state
+        // Seat 1 is void in Spades and reveals trump (Hearts)
+        s = (CourtPieceEngine.revealTrump(s, 1) as EngineResult.Success).state
+        // Revealer cannot play Joker in the reveal trick (checked before normal follow-suit)
+        assertEquals(
+            CourtPieceEngine.INVALID_JOKER_REVEAL_TRICK_MESSAGE,
+            CourtPieceEngine.validateCardPlay(
+                s.copy(hands = s.hands + (1 to listOf(card(CardSuit.HEARTS, "K"), joker()))),
+                1,
+                joker()
+            )
+        )
+        // Seat 1 plays revealed trump HK
+        s = (CourtPieceEngine.playCard(s, 1, "HK") as EngineResult.Success).state
+
+        // Seat 2 (NOT the revealer) holds Spades + Joker and can legally play Joker over the revealed trump!
+        assertEquals(null, CourtPieceEngine.validateCardPlay(s, 2, joker()))
+        s = (CourtPieceEngine.playCard(s, 2, "JOKER") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 3, "S10") as EngineResult.Success).state
+
+        assertEquals(1, s.teamATricks)
+        assertEquals(2, s.lastTrickWinnerSeatIndex)
+    }
 }

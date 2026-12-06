@@ -3,11 +3,15 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -19,6 +23,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,9 +73,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,10 +81,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,14 +102,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -112,9 +133,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.audio.AudioSettings
 import com.example.audio.AudioSettingsStore
-import com.example.audio.GameAudioEventTracker
 import com.example.audio.GameAudioManager
-import com.example.audio.GameSoundEffect
 import com.example.data.model.CardSuit
 import com.example.data.model.GameRoom
 import com.example.data.model.PlayingCard
@@ -128,6 +147,7 @@ import com.example.game.CourtPieceEngine
 import com.example.game.CourtPieceGameState
 import com.example.game.GamePhase
 import com.example.game.TrumpOption
+import com.example.ui.components.HapticFeedbackHelper
 import com.example.ui.components.PlayingCardFront
 import com.example.ui.components.SeatVoiceIndicator
 import com.example.ui.components.VoiceChatControlPill
@@ -149,31 +169,32 @@ import com.example.ui.theme.TeamBSilver
 import com.example.ui.viewmodel.OfflineGameViewModel
 import com.example.ui.viewmodel.RoomViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Stable
 private class TableAudioController(
     val settings: AudioSettings,
-    val playSfx: (GameSoundEffect) -> Unit,
     val setMusicEnabled: (Boolean) -> Unit,
     val setMusicVolume: (Float) -> Unit,
     val setSfxEnabled: (Boolean) -> Unit,
     val setSfxVolume: (Float) -> Unit,
+    val setIllegalMoveSoundEnabled: (Boolean) -> Unit,
+    val playIllegalMoveError: () -> Unit,
     val stopGameplayAudio: () -> Unit
 )
 
 @Composable
 private fun rememberTableAudioController(
-    gameState: CourtPieceGameState?,
-    mySeatIndex: Int,
     isGameplayActive: Boolean
 ): TableAudioController {
     val context = LocalContext.current
     val settingsStore = remember(context) { AudioSettingsStore(context) }
     val audioManager = remember(context) { GameAudioManager(context) }
-    val eventTracker = remember { GameAudioEventTracker() }
     val audioSettings by settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = AudioSettings())
     val coroutineScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -184,15 +205,6 @@ private fun rememberTableAudioController(
 
     LaunchedEffect(isGameplayActive) {
         audioManager.setGameplayActive(isGameplayActive)
-    }
-
-    LaunchedEffect(gameState, mySeatIndex) {
-        val current = gameState ?: return@LaunchedEffect
-        val events = eventTracker.onStateChanged(current, mySeatIndex)
-        events.forEachIndexed { index, effect ->
-            if (index > 0) delay(130L)
-            audioManager.playSfx(effect)
-        }
     }
 
     DisposableEffect(lifecycleOwner, audioManager) {
@@ -218,11 +230,14 @@ private fun rememberTableAudioController(
     return remember(audioSettings, audioManager, settingsStore, coroutineScope) {
         TableAudioController(
             settings = audioSettings,
-            playSfx = { audioManager.playSfx(it) },
             setMusicEnabled = { enabled -> coroutineScope.launch { settingsStore.setMusicEnabled(enabled) } },
             setMusicVolume = { volume -> coroutineScope.launch { settingsStore.setMusicVolume(volume) } },
-            setSfxEnabled = { enabled -> coroutineScope.launch { settingsStore.setSfxEnabled(enabled) } },
-            setSfxVolume = { volume -> coroutineScope.launch { settingsStore.setSfxVolume(volume) } },
+            setSfxEnabled = { },
+            setSfxVolume = { },
+            setIllegalMoveSoundEnabled = { enabled ->
+                coroutineScope.launch { settingsStore.setIllegalMoveSoundEnabled(enabled) }
+            },
+            playIllegalMoveError = { audioManager.playIllegalMoveError() },
             stopGameplayAudio = { audioManager.setGameplayActive(false) }
         )
     }
@@ -238,7 +253,6 @@ fun GameTableScreen(
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val isActionLoading by viewModel.isActionLoading.collectAsStateWithLifecycle()
     val selectedCardId by viewModel.selectedCardId.collectAsStateWithLifecycle()
-    val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val didLeaveRoom by viewModel.didLeaveRoom.collectAsStateWithLifecycle()
     val voiceStreams by viewModel.voiceStreams.collectAsStateWithLifecycle()
     val micEnabled by viewModel.micEnabled.collectAsStateWithLifecycle()
@@ -247,17 +261,13 @@ fun GameTableScreen(
     val localSpeaking by viewModel.localSpeaking.collectAsStateWithLifecycle()
     val localAudioLevel by viewModel.localAudioLevel.collectAsStateWithLifecycle()
 
-    val snackbarHostState = remember { SnackbarHostState() }
     var showRulebookDialog by remember { mutableStateOf(false) }
     var showScoreboardDialog by remember { mutableStateOf(false) }
     var showAudioSettingsDialog by remember { mutableStateOf(false) }
 
     val onlineRoom = (roomState as? UiState.Success)?.data
-    val onlineSeatIndex = onlineRoom?.seats?.firstOrNull { it.uid == viewModel.currentUserId }?.seatIndex ?: 0
     val isGameplayActive = onlineRoom != null && gameState != null
     val audioController = rememberTableAudioController(
-        gameState = gameState,
-        mySeatIndex = onlineSeatIndex,
         isGameplayActive = isGameplayActive
     )
 
@@ -278,27 +288,9 @@ fun GameTableScreen(
         }
     }
 
-    LaunchedEffect(statusBanner) {
-        val msg = statusBanner
-        if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearStatusBanner()
-        }
-    }
-
     Scaffold(
         containerColor = EmeraldAbyss,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = {
-            SnackbarHost(hostState = snackbarHostState) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    containerColor = EmeraldCardSurface,
-                    contentColor = CreamText,
-                    actionColor = GoldChampagne
-                )
-            }
-        }
+        contentWindowInsets = WindowInsets.safeDrawing
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -356,6 +348,7 @@ fun GameTableScreen(
                             isActionLoading = isActionLoading,
                             isBotThinking = false,
                             selectedCardId = selectedCardId,
+                            externalIllegalCardIdFlow = viewModel.illegalMoveCardId,
                             localUid = viewModel.currentUserId,
                             voiceStreams = voiceStreams,
                             localMicEnabled = micEnabled,
@@ -378,18 +371,14 @@ fun GameTableScreen(
                                     onPermissionDenied = { viewModel.onVoicePermissionDenied() }
                                 )
                             },
-                            isAudioMuted = !audioController.settings.musicEnabled && !audioController.settings.sfxEnabled,
+                            isAudioMuted = !audioController.settings.musicEnabled,
                             onBack = exitTable,
                             onOpenAudioSettings = { showAudioSettingsDialog = true },
                             onOpenRulebook = { showRulebookDialog = true },
                             onOpenScoreboard = { showScoreboardDialog = true },
-                            onSelectCard = { cardId ->
-                                if (selectedCardId != cardId) {
-                                    audioController.playSfx(GameSoundEffect.CARD_SELECT)
-                                }
-                                viewModel.selectCard(cardId)
-                            },
+                            onSelectCard = { cardId -> viewModel.selectCard(cardId) },
                             onPlaySelectedCard = { viewModel.playCard(it) },
+                            onPlayIllegalMoveError = audioController.playIllegalMoveError,
                             onSubmitBid = { viewModel.submitBid(it) },
                             onSelectTrump = { viewModel.selectNormalTrump(it) },
                             onDecideNareshCourt = { viewModel.decideNareshCourt(it) },
@@ -418,6 +407,7 @@ fun GameTableScreen(
             onChangeMusicVolume = audioController.setMusicVolume,
             onToggleSfx = audioController.setSfxEnabled,
             onChangeSfxVolume = audioController.setSfxVolume,
+            onToggleIllegalMoveSound = audioController.setIllegalMoveSoundEnabled,
             onDismiss = { showAudioSettingsDialog = false }
         )
     }
@@ -448,17 +438,13 @@ fun OfflineGameTableScreen(
 
     val gameState by offlineViewModel.gameState.collectAsStateWithLifecycle()
     val selectedCardId by offlineViewModel.selectedCardId.collectAsStateWithLifecycle()
-    val statusBanner by offlineViewModel.statusBanner.collectAsStateWithLifecycle()
     val isBotThinking by offlineViewModel.isBotThinking.collectAsStateWithLifecycle()
 
-    val snackbarHostState = remember { SnackbarHostState() }
     var showRulebookDialog by remember { mutableStateOf(false) }
     var showScoreboardDialog by remember { mutableStateOf(false) }
     var showAudioSettingsDialog by remember { mutableStateOf(false) }
 
     val audioController = rememberTableAudioController(
-        gameState = gameState,
-        mySeatIndex = OfflineGameViewModel.HUMAN_SEAT_INDEX,
         isGameplayActive = true
     )
 
@@ -471,27 +457,9 @@ fun OfflineGameTableScreen(
         exitOfflineGame()
     }
 
-    LaunchedEffect(statusBanner) {
-        val msg = statusBanner
-        if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
-            offlineViewModel.clearBanner()
-        }
-    }
-
     Scaffold(
         containerColor = EmeraldAbyss,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = {
-            SnackbarHost(hostState = snackbarHostState) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    containerColor = EmeraldCardSurface,
-                    contentColor = CreamText,
-                    actionColor = GoldChampagne
-                )
-            }
-        }
+        contentWindowInsets = WindowInsets.safeDrawing
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -516,18 +484,14 @@ fun OfflineGameTableScreen(
                 isActionLoading = false,
                 isBotThinking = isBotThinking,
                 selectedCardId = selectedCardId,
-                isAudioMuted = !audioController.settings.musicEnabled && !audioController.settings.sfxEnabled,
+                isAudioMuted = !audioController.settings.musicEnabled,
                 onBack = exitOfflineGame,
                 onOpenAudioSettings = { showAudioSettingsDialog = true },
                 onOpenRulebook = { showRulebookDialog = true },
                 onOpenScoreboard = { showScoreboardDialog = true },
-                onSelectCard = { cardId ->
-                    if (selectedCardId != cardId) {
-                        audioController.playSfx(GameSoundEffect.CARD_SELECT)
-                    }
-                    offlineViewModel.selectCard(cardId)
-                },
+                onSelectCard = { cardId -> offlineViewModel.selectCard(cardId) },
                 onPlaySelectedCard = { offlineViewModel.playCard(it) },
+                onPlayIllegalMoveError = audioController.playIllegalMoveError,
                 onSubmitBid = { offlineViewModel.submitBid(it) },
                 onSelectTrump = { offlineViewModel.selectTrump(it) },
                 onDecideNareshCourt = { offlineViewModel.decideNareshCourt(it) },
@@ -553,6 +517,7 @@ fun OfflineGameTableScreen(
             onChangeMusicVolume = audioController.setMusicVolume,
             onToggleSfx = audioController.setSfxEnabled,
             onChangeSfxVolume = audioController.setSfxVolume,
+            onToggleIllegalMoveSound = audioController.setIllegalMoveSoundEnabled,
             onDismiss = { showAudioSettingsDialog = false }
         )
     }
@@ -565,6 +530,25 @@ fun OfflineGameTableScreen(
 private val OvalTableShape = GenericShape { size, _ ->
     addOval(Rect(0f, 0f, size.width, size.height))
 }
+
+private data class CardLayoutSnapshot(
+    val centerInRoot: Offset,
+    val widthPx: Float,
+    val heightPx: Float,
+    val widthDp: Dp,
+    val heightDp: Dp
+)
+
+private data class FlyingCardAnimationState(
+    val card: PlayingCard,
+    val startCenterInRoot: Offset,
+    val targetCenterInRoot: Offset,
+    val startWidthDp: Dp,
+    val startHeightDp: Dp,
+    val startWidthPx: Float,
+    val targetWidthPx: Float,
+    val initialRotation: Float
+)
 
 @Composable
 private fun PlayableCourtPieceTableContent(
@@ -579,6 +563,7 @@ private fun PlayableCourtPieceTableContent(
     isActionLoading: Boolean,
     isBotThinking: Boolean,
     selectedCardId: String?,
+    externalIllegalCardIdFlow: SharedFlow<String>? = null,
     localUid: String = "",
     voiceStreams: Map<String, VoiceStream> = emptyMap(),
     localMicEnabled: Boolean = false,
@@ -592,6 +577,7 @@ private fun PlayableCourtPieceTableContent(
     onOpenScoreboard: () -> Unit,
     onSelectCard: (String) -> Unit,
     onPlaySelectedCard: (PlayingCard) -> Unit,
+    onPlayIllegalMoveError: () -> Unit = {},
     onSubmitBid: (BidLevel?) -> Unit,
     onSelectTrump: (TrumpOption) -> Unit,
     onDecideNareshCourt: (Boolean) -> Unit,
@@ -600,17 +586,144 @@ private fun PlayableCourtPieceTableContent(
     onNextHand: () -> Unit,
     onNewMatch: () -> Unit
 ) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
     val myCards = gameState.handForSeat(mySeatIndex)
     val selectedCard = myCards.firstOrNull { it.id == selectedCardId }
     val isObserver = CourtPieceEngine.isSeatObserver(gameState, mySeatIndex)
     val isMyTurn = !isObserver && gameState.currentTurnSeatIndex == mySeatIndex
     val canRevealTrumpNow = !isDealingTransition && !isObserver && CourtPieceEngine.canRevealTrump(gameState, mySeatIndex)
 
+    var rootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val cardLayouts = remember { mutableStateMapOf<String, CardLayoutSnapshot>() }
+    var tableSlotCenterInRoot by remember { mutableStateOf<Offset?>(null) }
+    var trickSlotWidthPx by remember { mutableFloatStateOf(0f) }
+    var trickSlotHeightPx by remember { mutableFloatStateOf(0f) }
+
+    var flyingCard by remember { mutableStateOf<FlyingCardAnimationState?>(null) }
+    val flightProgress = remember { Animatable(0f) }
+    var justLandedCardId by remember { mutableStateOf<String?>(null) }
+    var shakeCardId by remember { mutableStateOf<String?>(null) }
+    var shakePulse by remember { mutableIntStateOf(0) }
+    var lastIllegalFeedbackCardId by remember { mutableStateOf<String?>(null) }
+    var lastIllegalFeedbackMs by remember { mutableLongStateOf(0L) }
+
+    val latestGameState by rememberUpdatedState(gameState)
+    val latestIsDealing by rememberUpdatedState(isDealingTransition)
+    val latestIsActionLoading by rememberUpdatedState(isActionLoading)
+    val latestOnPlaySelectedCard by rememberUpdatedState(onPlaySelectedCard)
+    val latestOnPlayIllegalMoveError by rememberUpdatedState(onPlayIllegalMoveError)
+    val latestFlyingCard by rememberUpdatedState(flyingCard)
+
+    val triggerIllegalMoveFeedback: (String) -> Unit = { cardId ->
+        val nowMs = System.nanoTime() / 1_000_000L
+        val withinCooldown = lastIllegalFeedbackCardId == cardId &&
+            lastIllegalFeedbackMs > 0L &&
+            (nowMs - lastIllegalFeedbackMs) < 260L
+        if (!withinCooldown) {
+            lastIllegalFeedbackCardId = cardId
+            lastIllegalFeedbackMs = nowMs
+            shakeCardId = cardId
+            shakePulse += 1
+            HapticFeedbackHelper.triggerIllegalMoveVibration(context)
+            latestOnPlayIllegalMoveError()
+        }
+    }
+
+    LaunchedEffect(externalIllegalCardIdFlow) {
+        externalIllegalCardIdFlow?.collect { failedCardId ->
+            triggerIllegalMoveFeedback(failedCardId)
+        }
+    }
+
+    LaunchedEffect(shakePulse) {
+        if (shakePulse > 0) {
+            delay(420L)
+            shakeCardId = null
+        }
+    }
+
+    LaunchedEffect(flyingCard?.card?.id) {
+        val active = flyingCard ?: return@LaunchedEffect
+        flightProgress.snapTo(0f)
+        flightProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+        )
+        justLandedCardId = active.card.id
+        latestOnPlaySelectedCard(active.card)
+
+        // Hold flying card seamlessly until currentTrick/lastCompletedTrick updates (prevents flicker)
+        val deadlineMs = 1500L
+        var elapsed = 0L
+        while (elapsed < deadlineMs) {
+            val gs = latestGameState
+            val appeared = gs.currentTrick.any { it.card.id == active.card.id } ||
+                gs.lastCompletedTrick.any { it.card.id == active.card.id }
+            if (appeared || (!latestIsActionLoading && elapsed >= 120L)) {
+                break
+            }
+            delay(16L)
+            elapsed += 16L
+        }
+        flyingCard = null
+    }
+
+    LaunchedEffect(gameState.currentTrick, justLandedCardId) {
+        val landed = justLandedCardId ?: return@LaunchedEffect
+        if (gameState.currentTrick.none { it.card.id == landed }) {
+            delay(250L)
+            if (justLandedCardId == landed) {
+                justLandedCardId = null
+            }
+        }
+    }
+
+    val attemptPlayCard: (PlayingCard, Offset, Float) -> Boolean = { card, _, initialRotation ->
+        if (latestFlyingCard != null || latestIsActionLoading || latestIsDealing) {
+            false
+        } else {
+            val current = latestGameState
+            val validationError = CourtPieceEngine.validateCardPlay(current, mySeatIndex, card)
+            if (validationError != null) {
+                triggerIllegalMoveFeedback(card.id)
+                false
+            } else {
+                val snapshot = cardLayouts[card.id]
+                val targetCenter = tableSlotCenterInRoot
+                if (snapshot != null && targetCenter != null && trickSlotWidthPx > 0f && trickSlotHeightPx > 0f) {
+                    val selectedLiftPx = if (selectedCardId == card.id) {
+                        with(density) { (-13).dp.toPx() }
+                    } else {
+                        0f
+                    }
+                    flyingCard = FlyingCardAnimationState(
+                        card = card,
+                        startCenterInRoot = snapshot.centerInRoot + Offset(0f, selectedLiftPx),
+                        targetCenterInRoot = targetCenter,
+                        startWidthDp = snapshot.widthDp,
+                        startHeightDp = snapshot.heightDp,
+                        startWidthPx = snapshot.widthPx,
+                        targetWidthPx = trickSlotWidthPx,
+                        initialRotation = initialRotation
+                    )
+                } else {
+                    justLandedCardId = card.id
+                    latestOnPlaySelectedCard(card)
+                }
+                true
+            }
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .widthIn(max = 1200.dp)
             .padding(horizontal = 8.dp, vertical = 4.dp)
+            .onGloballyPositioned { coords ->
+                rootOriginInRoot = coords.positionInRoot()
+            }
     ) {
         val rightRailWidth = (maxWidth * 0.16f).coerceIn(114.dp, 128.dp)
         val handTrayHeight = (maxHeight * 0.255f).coerceIn(82.dp, 102.dp)
@@ -680,6 +793,12 @@ private fun PlayableCourtPieceTableContent(
                         mySeatIndex = mySeatIndex,
                         connectionStates = connectionStates,
                         isBotThinking = isBotThinking,
+                        justLandedCardId = justLandedCardId,
+                        onReportMyTrickSlot = { centerInRoot, slotW, slotH ->
+                            tableSlotCenterInRoot = centerInRoot
+                            trickSlotWidthPx = slotW
+                            trickSlotHeightPx = slotH
+                        },
                         localUid = localUid,
                         voiceStreams = voiceStreams,
                         localMicEnabled = localMicEnabled,
@@ -697,19 +816,29 @@ private fun PlayableCourtPieceTableContent(
                                 .align(Alignment.Center)
                                 .padding(horizontal = 12.dp)
                         )
-                    } else if (gameState.phase == GamePhase.NARESH_COURT_DECISION && gameState.jokerHolderSeatIndex != mySeatIndex) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = EmeraldAbyss.copy(alpha = 0.88f),
-                            border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.5f)),
-                            modifier = Modifier.align(Alignment.Center)
-                        ) {
-                            Text(
-                                text = "Joker holder deciding Naresh Court...",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = GoldChampagne,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    } else if (gameState.phase == GamePhase.NARESH_COURT_DECISION && !isDealingTransition) {
+                        if (gameState.jokerHolderSeatIndex == mySeatIndex) {
+                            NareshCourtPrivateModal(
+                                isActionLoading = isActionLoading,
+                                onDecide = onDecideNareshCourt,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(horizontal = 12.dp)
                             )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = EmeraldAbyss.copy(alpha = 0.88f),
+                                border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.5f)),
+                                modifier = Modifier.align(Alignment.Center)
+                            ) {
+                                Text(
+                                    text = "Joker holder deciding Naresh Court...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = GoldChampagne,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -742,7 +871,19 @@ private fun PlayableCourtPieceTableContent(
                 PlayableBottomHandTray(
                     myCards = myCards,
                     selectedCardId = selectedCardId,
+                    hiddenFlyingCardId = flyingCard?.card?.id,
+                    shakeCardId = shakeCardId,
+                    shakePulse = shakePulse,
                     onSelectCard = onSelectCard,
+                    onEnsureSelected = { cardId ->
+                        if (selectedCardId != cardId) {
+                            onSelectCard(cardId)
+                        }
+                    },
+                    onAttemptPlayCard = attemptPlayCard,
+                    onReportCardLayout = { cardId, snapshot ->
+                        cardLayouts[cardId] = snapshot
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(handTrayHeight)
@@ -756,12 +897,48 @@ private fun PlayableCourtPieceTableContent(
                 selectedCard = selectedCard,
                 isMyTurn = isMyTurn && !isDealingTransition,
                 canRevealTrump = canRevealTrumpNow,
-                isActionLoading = isActionLoading,
+                isActionLoading = isActionLoading || flyingCard != null,
                 onRevealTrump = onRevealTrump,
-                onPlaySelectedCard = onPlaySelectedCard,
+                onPlaySelectedCard = { card -> attemptPlayCard(card, Offset.Zero, 0f) },
                 modifier = Modifier
                     .width(rightRailWidth)
                     .fillMaxHeight()
+            )
+        }
+
+        // Smooth Flying Card Overlay from Hand to Center Trick Slot
+        val activeFlight = flyingCard
+        if (activeFlight != null) {
+            val t = flightProgress.value
+            val currentCenterInRoot = androidx.compose.ui.geometry.lerp(
+                activeFlight.startCenterInRoot,
+                activeFlight.targetCenterInRoot,
+                t
+            )
+            val arcLiftPx = -sin(t * PI).toFloat() * with(density) { 16.dp.toPx() }
+            val topLeftInOverlay = currentCenterInRoot - rootOriginInRoot + Offset(
+                x = -activeFlight.startWidthPx / 2f,
+                y = -(with(density) { activeFlight.startHeightDp.toPx() }) / 2f + arcLiftPx
+            )
+            val targetScale = (activeFlight.targetWidthPx / activeFlight.startWidthPx).coerceIn(0.55f, 1.15f)
+            val currentScale = androidx.compose.ui.util.lerp(1f, targetScale, t)
+            val currentRotation = androidx.compose.ui.util.lerp(activeFlight.initialRotation, 0f, t)
+
+            PlayingCardFront(
+                card = activeFlight.card,
+                width = activeFlight.startWidthDp,
+                height = activeFlight.startHeightDp,
+                selected = false,
+                extraScale = currentScale,
+                fanRotation = currentRotation,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = topLeftInOverlay.x.roundToInt(),
+                            y = topLeftInOverlay.y.roundToInt()
+                        )
+                    }
+                    .zIndex(20f)
             )
         }
     }
@@ -773,16 +950,6 @@ private fun PlayableCourtPieceTableContent(
             mySeatIndex = mySeatIndex,
             isActionLoading = isActionLoading,
             onSelectTrump = onSelectTrump
-        )
-    }
-
-    if (gameState.phase == GamePhase.NARESH_COURT_DECISION &&
-        gameState.jokerHolderSeatIndex == mySeatIndex &&
-        !isDealingTransition
-    ) {
-        NareshCourtPrivateModal(
-            isActionLoading = isActionLoading,
-            onDecide = onDecideNareshCourt
         )
     }
 
@@ -1002,12 +1169,15 @@ private fun PlayableTableArena(
     mySeatIndex: Int,
     connectionStates: Map<String, String>,
     isBotThinking: Boolean,
+    justLandedCardId: String? = null,
+    onReportMyTrickSlot: ((Offset, Float, Float) -> Unit)? = null,
     localUid: String = "",
     voiceStreams: Map<String, VoiceStream> = emptyMap(),
     localMicEnabled: Boolean = false,
     localSpeaking: Boolean = false,
     mutedPeerUids: Set<String> = emptySet()
 ) {
+    val density = LocalDensity.current
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize()
     ) {
@@ -1104,8 +1274,22 @@ private fun PlayableTableArena(
         val trickCardH = trickCardW * 1.42f
         val centerRadiusXDp = (maxWidth * 0.15f).coerceIn(38.dp, 92.dp)
         val centerRadiusYDp = (maxHeight * 0.14f).coerceIn(20.dp, 46.dp)
+        val myTrickOffsetYPx = with(density) { (0.84f * centerRadiusYDp.toPx()) - 7.dp.toPx() }
+        val trickCardWPx = with(density) { trickCardW.toPx() }
+        val trickCardHPx = with(density) { trickCardH.toPx() }
+
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    if (onReportMyTrickSlot != null) {
+                        val centerInRoot = coords.positionInRoot() + Offset(
+                            x = coords.size.width / 2f,
+                            y = coords.size.height / 2f + myTrickOffsetYPx
+                        )
+                        onReportMyTrickSlot(centerInRoot, trickCardWPx, trickCardHPx)
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
             if (gameState.phase == GamePhase.TRICK_PLAYING || gameState.phase == GamePhase.MID_HAND_BIDDING) {
@@ -1153,6 +1337,7 @@ private fun PlayableTableArena(
                                 tiltDegrees = tilt,
                                 cardWidth = trickCardW,
                                 cardHeight = trickCardH,
+                                animateEntrance = trickCard.card.id != justLandedCardId,
                                 modifier = Modifier.offset {
                                     IntOffset(
                                         x = (dirX * centerRadiusXDp.toPx()).roundToInt(),
@@ -1408,9 +1593,29 @@ private fun PlayableSeatPod(
 private fun PlayableBottomHandTray(
     myCards: List<PlayingCard>,
     selectedCardId: String?,
+    hiddenFlyingCardId: String? = null,
+    shakeCardId: String? = null,
+    shakePulse: Int = 0,
     onSelectCard: (String) -> Unit,
+    onEnsureSelected: (String) -> Unit = { if (selectedCardId != it) onSelectCard(it) },
+    onAttemptPlayCard: (PlayingCard, Offset, Float) -> Boolean = { _, _, _ -> false },
+    onReportCardLayout: (String, CardLayoutSnapshot) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
+    val playThresholdPx = with(density) { 40.dp.toPx() }
+    val flickVelocityThresholdPx = with(density) { 550.dp.toPx() }
+
+    var lastTapCardId by remember { mutableStateOf<String?>(null) }
+    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
+
+    val latestSelectedCardId by rememberUpdatedState(selectedCardId)
+    val latestHiddenFlyingCardId by rememberUpdatedState(hiddenFlyingCardId)
+    val latestOnSelectCard by rememberUpdatedState(onSelectCard)
+    val latestOnEnsureSelected by rememberUpdatedState(onEnsureSelected)
+    val latestOnAttemptPlayCard by rememberUpdatedState(onAttemptPlayCard)
+
     BoxWithConstraints(
         modifier = modifier,
         contentAlignment = Alignment.BottomCenter
@@ -1438,27 +1643,288 @@ private fun PlayableBottomHandTray(
             Row(
                 modifier = Modifier
                     .fillMaxHeight()
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
                     .horizontalScroll(rememberScrollState())
                     .padding(top = 14.dp, bottom = 2.dp, start = 8.dp, end = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(gapDp),
                 verticalAlignment = Alignment.Bottom
             ) {
                 myCards.forEachIndexed { idx, card ->
-                    val offsetFromCenter = idx - centerIndex
-                    val fanAngle = (offsetFromCenter * 1.1f).coerceIn(-4f, 4f)
-                    val archDropDp = (abs(offsetFromCenter) * 0.55f).coerceAtMost(3f).dp
-                    PlayingCardFront(
-                        card = card,
-                        width = cardW,
-                        height = cardH,
-                        selected = card.id == selectedCardId,
-                        liftAmount = (-13).dp,
-                        fanRotation = fanAngle,
-                        onClick = { onSelectCard(card.id) },
-                        modifier = Modifier
-                            .offset(y = archDropDp)
-                            .testTag("hand_card_${card.id}")
-                    )
+                    key(card.id) {
+                        val offsetFromCenter = idx - centerIndex
+                        val fanAngle = (offsetFromCenter * 1.1f).coerceIn(-4f, 4f)
+                        val archDropDp = (abs(offsetFromCenter) * 0.55f).coerceAtMost(3f).dp
+
+                        val dealProgress = remember(card.id) { Animatable(0f) }
+                        LaunchedEffect(card.id) {
+                            delay((idx.coerceAtMost(8) * 24L))
+                            dealProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
+                        }
+
+                        val dragOffsetX = remember(card.id) { Animatable(0f) }
+                        val dragOffsetY = remember(card.id) { Animatable(0f) }
+                        val shakeOffsetX = remember(card.id) { Animatable(0f) }
+                        var isDragging by remember(card.id) { mutableStateOf(false) }
+                        var isPressed by remember(card.id) { mutableStateOf(false) }
+                        var isHovered by remember(card.id) { mutableStateOf(false) }
+
+                        val isShakingCard = shakeCardId == card.id
+                        LaunchedEffect(isShakingCard, shakePulse) {
+                            if (isShakingCard && shakePulse > 0) {
+                                val stepPx = with(density) { 9.dp.toPx() }
+                                val steps = listOf(-stepPx, stepPx, -stepPx * 0.65f, stepPx * 0.65f, -stepPx * 0.3f, 0f)
+                                for (target in steps) {
+                                    shakeOffsetX.animateTo(
+                                        targetValue = target,
+                                        animationSpec = tween(durationMillis = 42, easing = FastOutSlowInEasing)
+                                    )
+                                }
+                            } else if (shakeOffsetX.value != 0f) {
+                                shakeOffsetX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing)
+                                )
+                            }
+                        }
+
+                        val isSelected = card.id == latestSelectedCardId
+                        val isHiddenForFlight = card.id == latestHiddenFlyingCardId
+                        val isDragReady = isDragging && dragOffsetY.value <= -playThresholdPx
+                        val effectiveFanRotation = if (isDragging) 0f else fanAngle
+                        val dealSlideYPx = (1f - dealProgress.value) * with(density) { 18.dp.toPx() }
+
+                        Box(
+                            modifier = Modifier
+                                .zIndex(
+                                    when {
+                                        isDragging -> 3f
+                                        isSelected -> 2f
+                                        isHovered -> 1f
+                                        else -> 0f
+                                    }
+                                )
+                                .offset(y = archDropDp)
+                                .offset {
+                                    IntOffset(
+                                        x = (dragOffsetX.value + shakeOffsetX.value).roundToInt(),
+                                        y = (dragOffsetY.value + dealSlideYPx).roundToInt()
+                                    )
+                                }
+                                .graphicsLayer {
+                                    alpha = if (isHiddenForFlight) 0f else dealProgress.value
+                                }
+                                .onGloballyPositioned { coords ->
+                                    val pos = coords.positionInRoot()
+                                    onReportCardLayout(
+                                        card.id,
+                                        CardLayoutSnapshot(
+                                            centerInRoot = pos + Offset(coords.size.width / 2f, coords.size.height / 2f),
+                                            widthPx = coords.size.width.toFloat(),
+                                            heightPx = coords.size.height.toFloat(),
+                                            widthDp = cardW,
+                                            heightDp = cardH
+                                        )
+                                    )
+                                }
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                    contentDescription = if (card.joker) {
+                                        "Joker card"
+                                    } else {
+                                        "${card.rank} of ${card.cardSuit().label}"
+                                    }
+                                    onClick {
+                                        latestOnSelectCard(card.id)
+                                        true
+                                    }
+                                }
+                                .pointerInput(card.id) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            when (event.type) {
+                                                PointerEventType.Enter -> isHovered = true
+                                                PointerEventType.Exit -> isHovered = false
+                                            }
+                                        }
+                                    }
+                                }
+                                .pointerInput(card.id) {
+                                    val touchSlop = viewConfiguration.touchSlop
+                                    val doubleTapTimeoutMs = 340L
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        if (latestHiddenFlyingCardId == card.id) return@awaitEachGesture
+                                        isPressed = true
+                                        val velocityTracker = VelocityTracker()
+                                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                                        var totalDx = 0f
+                                        var totalDy = 0f
+                                        var dragMode = 0 // 0=undecided, 1=vertical card drag, -1=horizontal scroll
+                                        var gestureHandled = false
+
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: event.changes.firstOrNull()
+                                                if (change == null || !change.pressed) {
+                                                    if (dragMode == 1) {
+                                                        val velocityY = velocityTracker.calculateVelocity().y
+                                                        val currentDy = dragOffsetY.value
+                                                        val currentDx = dragOffsetX.value
+                                                        val crossedDistance = currentDy <= -playThresholdPx
+                                                        val isUpwardFlick = velocityY <= -flickVelocityThresholdPx &&
+                                                            currentDy <= -(playThresholdPx * 0.35f)
+                                                        isDragging = false
+                                                        if (!gestureHandled && (crossedDistance || isUpwardFlick)) {
+                                                            gestureHandled = true
+                                                            val triggeredPlay = latestOnAttemptPlayCard(
+                                                                card,
+                                                                Offset(currentDx, currentDy),
+                                                                0f
+                                                            )
+                                                            if (triggeredPlay) {
+                                                                coroutineScope.launch {
+                                                                    dragOffsetX.snapTo(0f)
+                                                                    dragOffsetY.snapTo(0f)
+                                                                }
+                                                            } else {
+                                                                coroutineScope.launch {
+                                                                    dragOffsetX.animateTo(
+                                                                        0f,
+                                                                        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)
+                                                                    )
+                                                                }
+                                                                coroutineScope.launch {
+                                                                    dragOffsetY.animateTo(
+                                                                        0f,
+                                                                        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)
+                                                                    )
+                                                                }
+                                                            }
+                                                        } else {
+                                                            coroutineScope.launch {
+                                                                dragOffsetX.animateTo(
+                                                                    0f,
+                                                                    spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
+                                                                )
+                                                            }
+                                                            coroutineScope.launch {
+                                                                dragOffsetY.animateTo(
+                                                                    0f,
+                                                                    spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
+                                                                )
+                                                            }
+                                                        }
+                                                    } else if (dragMode == 0 && !gestureHandled && change != null && !change.isConsumed) {
+                                                        gestureHandled = true
+                                                        change.consume()
+                                                        val now = android.os.SystemClock.uptimeMillis()
+                                                        val isDoubleTap = lastTapCardId == card.id &&
+                                                            (now - lastTapTimeMs) <= doubleTapTimeoutMs
+                                                        if (isDoubleTap) {
+                                                            lastTapTimeMs = 0L
+                                                            lastTapCardId = null
+                                                            latestOnAttemptPlayCard(card, Offset.Zero, effectiveFanRotation)
+                                                        } else {
+                                                            lastTapCardId = card.id
+                                                            lastTapTimeMs = now
+                                                            latestOnSelectCard(card.id)
+                                                        }
+                                                    }
+                                                    break
+                                                }
+
+                                                if (change.isConsumed && dragMode == 0) {
+                                                    dragMode = -1
+                                                    break
+                                                }
+
+                                                val delta = change.position - change.previousPosition
+                                                totalDx += delta.x
+                                                totalDy += delta.y
+                                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                                                if (dragMode == 0) {
+                                                    val distSq = totalDx * totalDx + totalDy * totalDy
+                                                    if (distSq > touchSlop * touchSlop) {
+                                                        if (abs(totalDy) > abs(totalDx) * 1.05f && totalDy < 0f) {
+                                                            dragMode = 1
+                                                            isDragging = true
+                                                            change.consume()
+                                                            latestOnEnsureSelected(card.id)
+                                                            val clampedY = totalDy.coerceAtMost(0f)
+                                                            coroutineScope.launch {
+                                                                dragOffsetY.snapTo(clampedY)
+                                                                dragOffsetX.snapTo((totalDx * 0.22f).coerceIn(-60f, 60f))
+                                                            }
+                                                        } else {
+                                                            dragMode = -1
+                                                            break
+                                                        }
+                                                    }
+                                                } else if (dragMode == 1) {
+                                                    change.consume()
+                                                    val nextY = (dragOffsetY.value + delta.y).coerceAtMost(18f)
+                                                    val nextX = (dragOffsetX.value + delta.x * 0.22f).coerceIn(-60f, 60f)
+                                                    coroutineScope.launch {
+                                                        dragOffsetY.snapTo(nextY)
+                                                        dragOffsetX.snapTo(nextX)
+                                                    }
+                                                }
+                                            }
+                                        } finally {
+                                            isPressed = false
+                                            if (isDragging) {
+                                                isDragging = false
+                                                if (dragOffsetY.value != 0f || dragOffsetX.value != 0f) {
+                                                    coroutineScope.launch {
+                                                        dragOffsetX.animateTo(
+                                                            0f,
+                                                            spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
+                                                        )
+                                                    }
+                                                    coroutineScope.launch {
+                                                        dragOffsetY.animateTo(
+                                                            0f,
+                                                            spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .testTag("hand_card_${card.id}")
+                        ) {
+                            PlayingCardFront(
+                                card = card,
+                                width = cardW,
+                                height = cardH,
+                                selected = isSelected || isDragging,
+                                liftAmount = (-13).dp,
+                                fanRotation = effectiveFanRotation,
+                                isHovered = isHovered,
+                                isPressed = isPressed,
+                                isDragReadyToPlay = isDragReady,
+                                isIllegalFeedback = isShakingCard,
+                                onClick = null
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2027,6 +2493,10 @@ private fun ShowcaseTableContent(
                     myCards = myCards,
                     selectedCardId = selectedCardId,
                     onSelectCard = onSelectCard,
+                    onAttemptPlayCard = { card, _, _ ->
+                        onPlaySelectedCard(card)
+                        true
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(handTrayHeight)
@@ -2261,16 +2731,23 @@ private fun TrickSlotCard(
     trickCard: TrickCard,
     teamIndex: Int,
     tiltDegrees: Float,
-    cardWidth: androidx.compose.ui.unit.Dp = 46.dp,
-    cardHeight: androidx.compose.ui.unit.Dp = 66.dp,
+    cardWidth: Dp = 46.dp,
+    cardHeight: Dp = 66.dp,
+    animateEntrance: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(trickCard.card.id) { visible = true }
+    var visible by remember { mutableStateOf(!animateEntrance) }
+    LaunchedEffect(trickCard.card.id, animateEntrance) { visible = true }
 
     AnimatedVisibility(
         visible = visible,
-        enter = scaleIn(initialScale = 0.7f) + fadeIn(),
+        enter = scaleIn(
+            initialScale = 0.78f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        ) + fadeIn(tween(180)),
         modifier = modifier
     ) {
         Column(

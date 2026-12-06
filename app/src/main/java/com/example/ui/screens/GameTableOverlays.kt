@@ -306,84 +306,82 @@ fun TrumpSelectionModal(
 @Composable
 fun NareshCourtPrivateModal(
     isActionLoading: Boolean,
-    onDecide: (Boolean) -> Unit
+    onDecide: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Dialog(onDismissRequest = {}) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = EmeraldDeep,
-            border = BorderStroke(2.dp, GoldChampagne),
-            shadowElevation = 18.dp,
-            modifier = Modifier
-                .widthIn(min = 340.dp, max = 460.dp)
-                .testTag("naresh_court_private_modal")
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = EmeraldDeep.copy(alpha = 0.96f),
+        border = BorderStroke(1.5.dp, GoldChampagne),
+        shadowElevation = 14.dp,
+        modifier = modifier
+            .widthIn(min = 250.dp, max = 330.dp)
+            .testTag("naresh_court_private_modal")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = "Private Joker Holder Choice",
+                    tint = GoldChampagne,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Private Choice: Naresh Court",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = GoldChampagne,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Text(
+                text = "Only you, holding the Joker, can see this choice.",
+                style = MaterialTheme.typography.bodySmall,
+                color = CreamText,
+                textAlign = TextAlign.Center
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onDecide(false) },
+                    enabled = !isActionLoading,
+                    border = BorderStroke(1.dp, EmeraldBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CreamText),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("naresh_court_pass_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = "Private Joker Holder Choice",
-                        tint = GoldChampagne
-                    )
-                    Text(
-                        text = "Private Choice: Naresh Court",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = GoldChampagne,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("Pass", fontWeight = FontWeight.Bold, maxLines = 1)
                 }
 
-                Text(
-                    text = "Only you (holding the Joker) see this prompt.\n\n" +
-                        "• You play alone for your team; your teammates become observers and cannot play cards this hand.\n" +
-                        "• Opponents play normally for their team.\n" +
-                        "• Cancels normal bid & trump (No Trump).\n" +
-                        "• You must lead Trick 1 with the Joker — active players with Spades (♠) must follow Spades.\n" +
-                        "• Value: 4 Courts (−4 on win, +8 on failure). You must win all 8 tricks.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = CreamText
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Button(
+                    onClick = { onDecide(true) },
+                    enabled = !isActionLoading,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GoldRoyal,
+                        contentColor = EmeraldAbyss
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .heightIn(min = 48.dp)
+                        .testTag("naresh_court_declare_button")
                 ) {
-                    OutlinedButton(
-                        onClick = { onDecide(false) },
-                        enabled = !isActionLoading,
-                        border = BorderStroke(1.dp, EmeraldBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CreamText),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("naresh_court_pass_button")
-                    ) {
-                        Text("Pass", fontWeight = FontWeight.Bold)
-                    }
-
-                    Button(
-                        onClick = { onDecide(true) },
-                        enabled = !isActionLoading,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = GoldRoyal,
-                            contentColor = EmeraldAbyss
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .heightIn(min = 48.dp)
-                            .testTag("naresh_court_declare_button")
-                    ) {
-                        Text("Naresh Court", fontWeight = FontWeight.ExtraBold)
-                    }
+                    Text("Naresh Court", fontWeight = FontWeight.ExtraBold, maxLines = 1)
                 }
             }
         }
@@ -826,7 +824,7 @@ fun RulebookReferenceDialog(onDismiss: () -> Unit) {
                 )
                 RuleSummarySection(
                     title = "3. Normal Court Piece — Reveal & Joker Rules",
-                    body = "• The Joker can be played in any trick except as the lead card.\n" +
+                    body = "• The Joker can be played in any trick except as the lead card, even when holding cards of the led suit.\n" +
                         "• If you reveal or declare Trump during a trick, you cannot play the Joker in that same trick (and must play the revealed trump suit if held).\n" +
                         "• Illegal Joker plays are blocked with an explanation message.\n" +
                         "• If Trick 8 leaves the Joker holder with only the Joker to lead, the hand disqualifies with 0 points."
@@ -881,6 +879,7 @@ fun AudioSettingsDialog(
     onChangeMusicVolume: (Float) -> Unit,
     onToggleSfx: (Boolean) -> Unit,
     onChangeSfxVolume: (Float) -> Unit,
+    onToggleIllegalMoveSound: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -1006,93 +1005,59 @@ fun AudioSettingsDialog(
                     }
                 }
 
-                // Sound Effects Card
+                // Illegal-Move Feedback Tone Card
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = EmeraldCardSurface,
                     border = BorderStroke(1.dp, EmeraldBorder)
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (settings.sfxEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                                    contentDescription = "Sound Effects",
-                                    tint = if (settings.sfxEnabled) GoldChampagne else MutedSage,
-                                    modifier = Modifier.size(18.dp)
+                            Icon(
+                                imageVector = if (settings.illegalMoveSoundEnabled) {
+                                    Icons.AutoMirrored.Filled.VolumeUp
+                                } else {
+                                    Icons.AutoMirrored.Filled.VolumeOff
+                                },
+                                contentDescription = "Illegal-Move Tone",
+                                tint = if (settings.illegalMoveSoundEnabled) GoldChampagne else MutedSage,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Illegal-Move Tone",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = CreamText,
+                                    fontWeight = FontWeight.Bold
                                 )
-                                Column {
-                                    Text(
-                                        text = "Sound Effects",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = CreamText,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "Cards, tricks, trump & match chimes",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MutedSage
-                                    )
-                                }
+                                Text(
+                                    text = "Soft low-volume chime + vibration on invalid play (card chimes stay muted)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MutedSage
+                                )
                             }
-                            Switch(
-                                checked = settings.sfxEnabled,
-                                onCheckedChange = onToggleSfx,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = EmeraldAbyss,
-                                    checkedTrackColor = GoldRoyal,
-                                    uncheckedThumbColor = MutedSage,
-                                    uncheckedTrackColor = EmeraldAbyss
-                                ),
-                                modifier = Modifier.testTag("sfx_toggle_switch")
-                            )
                         }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Vol",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MutedSage
-                            )
-                            Slider(
-                                value = settings.sfxVolume,
-                                onValueChange = onChangeSfxVolume,
-                                enabled = settings.sfxEnabled,
-                                valueRange = 0f..1f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = GoldChampagne,
-                                    activeTrackColor = GoldRoyal,
-                                    inactiveTrackColor = EmeraldBorder
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("sfx_volume_slider")
-                            )
-                            Text(
-                                text = "${(settings.sfxVolume * 100).roundToInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (settings.sfxEnabled) GoldChampagne else MutedSage,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.width(34.dp),
-                                textAlign = TextAlign.End
-                            )
-                        }
+                        Switch(
+                            checked = settings.illegalMoveSoundEnabled,
+                            onCheckedChange = onToggleIllegalMoveSound,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = EmeraldAbyss,
+                                checkedTrackColor = GoldRoyal,
+                                uncheckedThumbColor = MutedSage,
+                                uncheckedTrackColor = EmeraldAbyss
+                            ),
+                            modifier = Modifier.testTag("illegal_move_sound_switch")
+                        )
                     }
                 }
 

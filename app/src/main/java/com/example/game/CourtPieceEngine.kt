@@ -517,12 +517,12 @@ object CourtPieceEngine {
             return null
         }
 
-        // Following suit when a normal suit has been led
-        if (!isLeading) {
+        // Following suit when a normal suit has been led (Joker is exempt from following suit)
+        if (!isLeading && !card.joker) {
             val led = state.ledSuit
             if (led != CardSuit.NONE) {
                 val hasLedSuit = hand.any { !it.joker && it.cardSuit() == led }
-                if (hasLedSuit && (card.joker || card.cardSuit() != led)) {
+                if (hasLedSuit && card.cardSuit() != led) {
                     return "You must follow the led suit (${led.label})."
                 }
             }

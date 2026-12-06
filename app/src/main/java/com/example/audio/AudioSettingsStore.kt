@@ -17,8 +17,9 @@ private val Context.audioSettingsDataStore: DataStore<Preferences> by preference
 data class AudioSettings(
     val musicEnabled: Boolean = true,
     val musicVolume: Float = 0.45f,
-    val sfxEnabled: Boolean = true,
-    val sfxVolume: Float = 0.75f
+    val sfxEnabled: Boolean = false,
+    val sfxVolume: Float = 0f,
+    val illegalMoveSoundEnabled: Boolean = true
 )
 
 class AudioSettingsStore(context: Context) {
@@ -30,14 +31,16 @@ class AudioSettingsStore(context: Context) {
         val MUSIC_VOLUME = floatPreferencesKey("music_volume")
         val SFX_ENABLED = booleanPreferencesKey("sfx_enabled")
         val SFX_VOLUME = floatPreferencesKey("sfx_volume")
+        val ILLEGAL_MOVE_SOUND_ENABLED = booleanPreferencesKey("illegal_move_sound_enabled")
     }
 
     val settingsFlow: Flow<AudioSettings> = appContext.audioSettingsDataStore.data.map { prefs ->
         AudioSettings(
             musicEnabled = prefs[Keys.MUSIC_ENABLED] ?: true,
             musicVolume = (prefs[Keys.MUSIC_VOLUME] ?: 0.45f).coerceIn(0f, 1f),
-            sfxEnabled = prefs[Keys.SFX_ENABLED] ?: true,
-            sfxVolume = (prefs[Keys.SFX_VOLUME] ?: 0.75f).coerceIn(0f, 1f)
+            sfxEnabled = false,
+            sfxVolume = 0f,
+            illegalMoveSoundEnabled = prefs[Keys.ILLEGAL_MOVE_SOUND_ENABLED] ?: true
         )
     }
 
@@ -62,6 +65,12 @@ class AudioSettingsStore(context: Context) {
     suspend fun setSfxVolume(volume: Float) {
         appContext.audioSettingsDataStore.edit { prefs ->
             prefs[Keys.SFX_VOLUME] = volume.coerceIn(0f, 1f)
+        }
+    }
+
+    suspend fun setIllegalMoveSoundEnabled(enabled: Boolean) {
+        appContext.audioSettingsDataStore.edit { prefs ->
+            prefs[Keys.ILLEGAL_MOVE_SOUND_ENABLED] = enabled
         }
     }
 }

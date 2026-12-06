@@ -12,6 +12,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -22,7 +23,8 @@ enum class GameSoundEffect {
     TRICK_LOSE,
     MATCH_WIN,
     MATCH_LOSE,
-    TRUMP_REVEAL
+    TRUMP_REVEAL,
+    ILLEGAL_MOVE
 }
 
 /**
@@ -53,6 +55,8 @@ class GameAudioManager(context: Context) {
     @Volatile
     private var cachedBgmData: WavPcmData? = null
 
+    private val lastIllegalMoveSoundMs = AtomicLong(0L)
+
     init {
         val sfxAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_GAME)
@@ -74,30 +78,19 @@ class GameAudioManager(context: Context) {
     }
 
     private fun preloadSfx() {
-        val mapping = mapOf(
-            GameSoundEffect.CARD_SELECT to R.raw.sfx_card_select,
-            GameSoundEffect.CARD_PLAY to R.raw.sfx_card_play,
-            GameSoundEffect.TRICK_WIN to R.raw.sfx_trick_win,
-            GameSoundEffect.TRICK_LOSE to R.raw.sfx_trick_lose,
-            GameSoundEffect.MATCH_WIN to R.raw.sfx_match_win,
-            GameSoundEffect.MATCH_LOSE to R.raw.sfx_match_lose,
-            GameSoundEffect.TRUMP_REVEAL to R.raw.sfx_trump_reveal
-        )
-        mapping.forEach { (effect, resId) ->
-            try {
-                val id = soundPool.load(appContext, resId, 1)
-                if (id > 0) {
-                    sfxSampleIds[effect] = id
-                }
-            } catch (t: Throwable) {
-                Log.w(TAG, "Failed to preload SFX $effect", t)
+        try {
+            val id = soundPool.load(appContext, R.raw.sfx_illegal_move, 1)
+            if (id > 0) {
+                sfxSampleIds[GameSoundEffect.ILLEGAL_MOVE] = id
             }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to preload illegal move SFX", t)
         }
     }
 
     fun updateSettings(settings: AudioSettings) {
         if (released.get()) return
-        settingsRef.set(settings)
+        settingsRef.set(settings.copy(sfxEnabled = false, sfxVolume = 0f))
         syncMusicPlaybackState()
         val track = activeBgmTrack
         if (track != null) {
@@ -122,18 +115,28 @@ class GameAudioManager(context: Context) {
     }
 
     fun playSfx(effect: GameSoundEffect) {
+        if (effect == GameSoundEffect.ILLEGAL_MOVE) {
+            playIllegalMoveError()
+        }
+        // Normal card/gameplay chimes remain unchanged (silent).
+    }
+
+    fun playIllegalMoveError() {
         if (released.get()) return
         val settings = settingsRef.get()
-        if (!settings.sfxEnabled) return
-        val vol = settings.sfxVolume.coerceIn(0f, 1f)
-        if (vol <= 0.005f) return
+        if (!settings.illegalMoveSoundEnabled) return
 
-        val sampleId = sfxSampleIds[effect] ?: return
+        val nowMs = System.nanoTime() / 1_000_000L
+        if (!IllegalMoveFeedbackGate.tryAcquire(lastIllegalMoveSoundMs, nowMs, ILLEGAL_MOVE_COOLDOWN_MS)) {
+            return
+        }
+
+        val sampleId = sfxSampleIds[GameSoundEffect.ILLEGAL_MOVE] ?: return
         if (sampleId !in loadedSampleIds) return
         try {
-            soundPool.play(sampleId, vol, vol, 1, 0, 1.0f)
+            soundPool.play(sampleId, ILLEGAL_MOVE_VOLUME, ILLEGAL_MOVE_VOLUME, 1, 0, 1.0f)
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed to play SFX $effect", t)
+            Log.w(TAG, "Failed to play illegal move SFX", t)
         }
     }
 
@@ -323,5 +326,21 @@ class GameAudioManager(context: Context) {
     companion object {
         private const val TAG = "GameAudioManager"
         private const val CHUNK_SAMPLES = 1024
+        internal const val ILLEGAL_MOVE_VOLUME = 0.25f
+        internal const val ILLEGAL_MOVE_COOLDOWN_MS = 260L
+    }
+}
+
+internal object IllegalMoveFeedbackGate {
+    fun tryAcquire(lastTriggerMs: AtomicLong, nowMs: Long, cooldownMs: Long): Boolean {
+        while (true) {
+            val prev = lastTriggerMs.get()
+            if (prev != 0L && (nowMs - prev) < cooldownMs) {
+                return false
+            }
+            if (lastTriggerMs.compareAndSet(prev, nowMs)) {
+                return true
+            }
+        }
     }
 }

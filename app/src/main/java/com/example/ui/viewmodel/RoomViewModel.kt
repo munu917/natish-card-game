@@ -23,9 +23,12 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
@@ -222,6 +225,9 @@ class RoomViewModel(
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _illegalMoveCardId = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val illegalMoveCardId: SharedFlow<String> = _illegalMoveCardId.asSharedFlow()
 
     private val _didLeaveRoom = MutableStateFlow(false)
     val didLeaveRoom: StateFlow<Boolean> = _didLeaveRoom.asStateFlow()
@@ -526,11 +532,12 @@ class RoomViewModel(
     }
 
     fun playCard(card: PlayingCard) {
+        if (_isActionLoading.value) return
         viewModelScope.launch {
             _isActionLoading.value = true
             repository.playCard(roomId, card)
                 .onSuccess { _selectedCardId.value = null }
-                .onFailure { _statusBanner.value = it.localizedMessage ?: "Invalid card play." }
+                .onFailure { _illegalMoveCardId.tryEmit(card.id) }
             _isActionLoading.value = false
         }
     }

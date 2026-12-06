@@ -75,27 +75,47 @@ fun PlayingCardFront(
     selected: Boolean = false,
     liftAmount: Dp = (-13).dp,
     fanRotation: Float = 0f,
+    isHovered: Boolean = false,
+    isPressed: Boolean = false,
+    isDragReadyToPlay: Boolean = false,
+    isIllegalFeedback: Boolean = false,
+    extraScale: Float = 1f,
     onClick: (() -> Unit)? = null
 ) {
+    val targetLift = when {
+        selected -> liftAmount
+        isHovered -> (-5).dp
+        else -> 0.dp
+    }
     val liftOffset by animateDpAsState(
-        targetValue = if (selected) liftAmount else 0.dp,
+        targetValue = targetLift,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
         ),
         label = "cardLift"
     )
+    val targetScale = when {
+        isDragReadyToPlay -> 1.11f
+        isPressed -> 0.97f
+        selected -> 1.08f
+        isHovered -> 1.03f
+        else -> 1f
+    } * extraScale
     val scale by animateFloatAsState(
-        targetValue = if (selected) 1.09f else 1f,
+        targetValue = targetScale,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "cardScale"
     )
     val animatedRotation by animateFloatAsState(
-        targetValue = if (selected) 0f else fanRotation,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (selected || isDragReadyToPlay) 0f else fanRotation,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
         label = "cardTilt"
     )
 
@@ -108,6 +128,26 @@ fun PlayingCardFront(
     val isCourtCard = card.rank in setOf("K", "Q", "J")
     val isAce = card.rank == "A"
 
+    val borderWidth = when {
+        isIllegalFeedback -> 2.5.dp
+        isDragReadyToPlay -> 2.6.dp
+        selected -> 2.5.dp
+        isHovered -> 1.6.dp
+        else -> 1.dp
+    }
+    val borderColor = when {
+        isIllegalFeedback -> SuitCrimson
+        isDragReadyToPlay -> GoldChampagne
+        selected -> GoldRoyal
+        isHovered -> GoldChampagne.copy(alpha = 0.75f)
+        else -> Color(0xFFD5C8AE)
+    }
+    val shadowColor = when {
+        isIllegalFeedback -> SuitCrimson
+        selected || isDragReadyToPlay -> GoldRoyal
+        else -> Color.Black
+    }
+
     val shape = RoundedCornerShape(10.dp)
     Surface(
         modifier = modifier
@@ -119,10 +159,10 @@ fun PlayingCardFront(
             }
             .size(width = width, height = height)
             .shadow(
-                elevation = if (selected) 16.dp else 7.dp,
+                elevation = if (selected || isDragReadyToPlay) 16.dp else if (isHovered) 10.dp else 7.dp,
                 shape = shape,
-                ambientColor = if (selected) GoldRoyal else Color.Black,
-                spotColor = if (selected) GoldRoyal else Color.Black
+                ambientColor = shadowColor,
+                spotColor = shadowColor
             )
             .clip(shape)
             .then(
@@ -131,8 +171,8 @@ fun PlayingCardFront(
         shape = shape,
         color = IvoryCard,
         border = BorderStroke(
-            width = if (selected) 2.5.dp else 1.dp,
-            color = if (selected) GoldRoyal else Color(0xFFD5C8AE)
+            width = borderWidth,
+            color = borderColor
         )
     ) {
         Box(
