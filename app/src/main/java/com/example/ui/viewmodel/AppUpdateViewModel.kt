@@ -8,13 +8,17 @@ import com.example.update.UpdateCheckOutcome
 import com.example.update.UpdateDownloadOutcome
 import com.example.update.UpdateSettingsSource
 import com.example.update.UpdateUiState
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -25,17 +29,19 @@ class AppUpdateViewModel(
     installedVersion: InstalledAppVersion,
     private val canRequestPackageInstalls: () -> Boolean,
     connectivityFlow: Flow<Boolean> = emptyFlow(),
-    private val isNetworkConnected: () -> Boolean = { true }
+    private val isNetworkConnected: () -> Boolean = { true },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(UpdateUiState(installedVersion = installedVersion))
     val uiState: StateFlow<UpdateUiState> = _uiState.asStateFlow()
 
-    private val _pendingInstallFile = MutableStateFlow<File?>(null)
-    val pendingInstallFile: StateFlow<File?> = _pendingInstallFile.asStateFlow()
+    private val _installEvents = Channel<File>(Channel.BUFFERED)
+    val installEvents: Flow<File> = _installEvents.receiveAsFlow()
 
     private var hasAttemptedAutoCheck = false
     private var hasCompletedAutoCheck = false
+    private var hasDownloadFailedThisSession = false
     private var isAutoCheckInFlight = false
     private var autoCheckJob: Job? = null
     private var downloadJob: Job? = null
@@ -57,7 +63,7 @@ class AppUpdateViewModel(
 
     fun checkOnLaunchIfNeeded() {
         hasAttemptedAutoCheck = true
-        if (hasCompletedAutoCheck || isAutoCheckInFlight || _uiState.value.isChecking) return
+        if (hasCompletedAutoCheck || hasDownloadFailedThisSession || isAutoCheckInFlight || _uiState.value.isChecking) return
 
         if (!isNetworkConnected()) {
             _uiState.update { state ->
@@ -86,7 +92,7 @@ class AppUpdateViewModel(
                         _uiState.update {
                             it.copy(
                                 availableManifest = outcome.manifest,
-                                showUpdateDialog = true,
+                                showUpdateDialog = !hasDownloadFailedThisSession && !it.isDownloading && !it.isVerifying,
                                 lastStatusMessage = "Update v${outcome.manifest.versionName} is available."
                             )
                         }
@@ -136,6 +142,7 @@ class AppUpdateViewModel(
                     settings = settings,
                     isChecking = true,
                     errorMessage = null,
+                    canRetryDownload = false,
                     lastStatusMessage = "Checking GitHub Releases..."
                 )
             }
@@ -143,6 +150,7 @@ class AppUpdateViewModel(
             when (val outcome = repository.checkForUpdate(settings)) {
                 is UpdateCheckOutcome.UpdateAvailable -> {
                     hasCompletedAutoCheck = true
+                    hasDownloadFailedThisSession = false
                     _uiState.update {
                         it.copy(
                             isChecking = false,
@@ -217,6 +225,11 @@ class AppUpdateViewModel(
         _uiState.update { it.copy(showUpdateDialog = false) }
     }
 
+    fun retryUpdateDownload() {
+        _uiState.update { it.copy(errorMessage = null, canRetryDownload = false) }
+        startUpdateDownload()
+    }
+
     fun startUpdateDownload() {
         val manifest = _uiState.value.availableManifest ?: return
         if (_uiState.value.isDownloading || _uiState.value.isVerifying) return
@@ -231,7 +244,8 @@ class AppUpdateViewModel(
                     downloadedBytes = 0L,
                     totalBytes = -1L,
                     downloadProgress = null,
-                    errorMessage = null
+                    errorMessage = null,
+                    canRetryDownload = false
                 )
             }
 
@@ -260,10 +274,13 @@ class AppUpdateViewModel(
 
             when (outcome) {
                 is UpdateDownloadOutcome.Verified -> {
+                    hasDownloadFailedThisSession = false
                     _uiState.update {
                         it.copy(
                             isDownloading = false,
                             isVerifying = false,
+                            showUpdateDialog = false,
+                            canRetryDownload = false,
                             verifiedApkPath = outcome.apkFile.absolutePath,
                             lastStatusMessage = "Verified APK v${outcome.manifest.versionName} ready to install."
                         )
@@ -275,22 +292,27 @@ class AppUpdateViewModel(
                         it.copy(
                             isDownloading = false,
                             isVerifying = false,
+                            showUpdateDialog = false,
                             downloadedBytes = 0L,
                             totalBytes = -1L,
                             downloadProgress = null,
+                            canRetryDownload = false,
                             lastStatusMessage = "Update download cancelled."
                         )
                     }
                 }
                 is UpdateDownloadOutcome.Error -> {
+                    hasDownloadFailedThisSession = true
                     _uiState.update {
                         it.copy(
                             isDownloading = false,
                             isVerifying = false,
+                            showUpdateDialog = false,
                             downloadedBytes = 0L,
                             totalBytes = -1L,
                             downloadProgress = null,
                             errorMessage = outcome.message,
+                            canRetryDownload = true,
                             lastStatusMessage = outcome.message
                         )
                     }
@@ -302,14 +324,18 @@ class AppUpdateViewModel(
     fun cancelDownload() {
         downloadJob?.cancel()
         downloadJob = null
-        repository.cleanStaleApks()
+        viewModelScope.launch(ioDispatcher) {
+            repository.cleanStaleApks()
+        }
         _uiState.update {
             it.copy(
                 isDownloading = false,
                 isVerifying = false,
+                showUpdateDialog = false,
                 downloadedBytes = 0L,
                 totalBytes = -1L,
                 downloadProgress = null,
+                canRetryDownload = false,
                 lastStatusMessage = "Update download cancelled."
             )
         }
@@ -317,10 +343,10 @@ class AppUpdateViewModel(
 
     fun onPermissionSettingsReturned() {
         val path = _uiState.value.verifiedApkPath
-        val file = path?.let(::File)?.takeIf { it.exists() }
+        val file = path?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
         if (file != null && canRequestPackageInstalls()) {
             _uiState.update { it.copy(showPermissionExplanation = false) }
-            _pendingInstallFile.value = file
+            _installEvents.trySend(file)
         } else {
             _uiState.update {
                 it.copy(
@@ -340,26 +366,40 @@ class AppUpdateViewModel(
         }
     }
 
-    fun consumePendingInstallFile() {
-        _pendingInstallFile.value = null
+    fun onInstallerReturned() {
+        _uiState.update {
+            it.copy(
+                showUpdateDialog = false,
+                lastStatusMessage = "Installation cancelled or incomplete. You can continue playing v${it.installedVersion.versionName}."
+            )
+        }
     }
 
     fun onInstallerLaunchFailed(message: String) {
+        hasDownloadFailedThisSession = true
         _uiState.update {
             it.copy(
+                showUpdateDialog = false,
                 errorMessage = message,
+                canRetryDownload = it.availableManifest != null,
                 lastStatusMessage = message
             )
         }
     }
 
     fun clearErrorMessage() {
-        _uiState.update { it.copy(errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                canRetryDownload = false,
+                showUpdateDialog = false
+            )
+        }
     }
 
     private fun requestInstallOrPermission(apkFile: File) {
         if (canRequestPackageInstalls()) {
-            _pendingInstallFile.value = apkFile
+            _installEvents.trySend(apkFile)
         } else {
             _uiState.update { it.copy(showPermissionExplanation = true) }
         }

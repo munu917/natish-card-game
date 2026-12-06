@@ -92,6 +92,10 @@ import com.example.ui.theme.StatusOnline
 import com.example.ui.theme.StatusReconnecting
 import com.example.ui.viewmodel.LobbyViewModel
 import com.example.update.UpdateUiState
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun LobbyScreen(
@@ -101,7 +105,7 @@ fun LobbyScreen(
     onOpenOfflineGame: (Int) -> Unit,
     onOpenShowcase: (Int) -> Unit,
     onSignOut: () -> Unit,
-    updateUiState: UpdateUiState? = null,
+    updateUiStateFlow: StateFlow<UpdateUiState>? = null,
     onCheckForUpdates: () -> Unit = {},
     onOpenAvailableUpdate: () -> Unit = {},
     onSaveUpdateSettings: (String, String) -> Unit = { _, _ -> }
@@ -112,6 +116,9 @@ fun LobbyScreen(
     val isActionLoading by viewModel.isActionLoading.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val navigateToRoomId by viewModel.navigateToRoomId.collectAsStateWithLifecycle()
+    val hasAvailableUpdate by remember(updateUiStateFlow) {
+        updateUiStateFlow?.map { it.availableManifest != null }?.distinctUntilChanged() ?: flowOf(false)
+    }.collectAsStateWithLifecycle(initialValue = false)
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -250,7 +257,7 @@ fun LobbyScreen(
                                 )
                             }
 
-                            if (updateUiState != null) {
+                            if (updateUiStateFlow != null) {
                                 IconButton(
                                     onClick = { showSettingsDialog = true },
                                     modifier = Modifier
@@ -263,7 +270,7 @@ fun LobbyScreen(
                                             contentDescription = "App Settings and Updates",
                                             tint = GoldChampagne
                                         )
-                                        if (updateUiState.availableManifest != null) {
+                                        if (hasAvailableUpdate) {
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
@@ -645,9 +652,10 @@ fun LobbyScreen(
         )
     }
 
-    if (showSettingsDialog && updateUiState != null) {
+    if (showSettingsDialog && updateUiStateFlow != null) {
+        val settingsUpdateState by updateUiStateFlow.collectAsStateWithLifecycle()
         AppSettingsDialog(
-            uiState = updateUiState,
+            uiState = settingsUpdateState,
             onCheckForUpdates = onCheckForUpdates,
             onOpenAvailableUpdate = onOpenAvailableUpdate,
             onSaveUpdateSettings = onSaveUpdateSettings,

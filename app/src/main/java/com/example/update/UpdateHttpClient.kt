@@ -34,8 +34,11 @@ class GitHubHttpUpdateTransport(
 ) : UpdateTransport {
 
     companion object {
-        private const val MAX_REDIRECTS = 5
+        private const val MAX_REDIRECTS = 6
         private const val USER_AGENT = "NatishCourtPiece-Android-Updater"
+        private const val DOWNLOAD_BUFFER_BYTES = 32 * 1024
+        private const val PROGRESS_EMIT_INTERVAL_MS = 100L
+        private const val PROGRESS_EMIT_MIN_BYTES = 64 * 1024L
     }
 
     override suspend fun getText(url: String, acceptHeader: String): HttpTextResponse =
@@ -61,8 +64,8 @@ class GitHubHttpUpdateTransport(
         }
 
         val parentDir = destinationFile.parentFile
-        if (parentDir != null && !parentDir.exists()) {
-            parentDir.mkdirs()
+        if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs() && !parentDir.exists()) {
+            throw IOException("Unable to create update cache directory.")
         }
         val tempFile = File(parentDir, "${destinationFile.name}.part")
         if (tempFile.exists()) tempFile.delete()
@@ -78,8 +81,13 @@ class GitHubHttpUpdateTransport(
             }
 
             val totalBytes = connection.contentLengthLong
+            onProgress(0L, totalBytes)
+
             var downloadedBytes = 0L
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var lastEmittedBytes = 0L
+            var lastEmitTimeNs = System.nanoTime()
+            val minEmitIntervalNs = PROGRESS_EMIT_INTERVAL_MS * 1_000_000L
+            val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
 
             connection.inputStream.use { input ->
                 FileOutputStream(tempFile).use { output ->
@@ -89,8 +97,18 @@ class GitHubHttpUpdateTransport(
                         if (read == -1) break
                         output.write(buffer, 0, read)
                         downloadedBytes += read
-                        onProgress(downloadedBytes, totalBytes)
+
+                        val nowNs = System.nanoTime()
+                        val isFirstChunk = lastEmittedBytes == 0L
+                        val enoughTimeElapsed = (nowNs - lastEmitTimeNs) >= minEmitIntervalNs
+                        val enoughBytesRead = (downloadedBytes - lastEmittedBytes) >= PROGRESS_EMIT_MIN_BYTES
+                        if (isFirstChunk || (enoughTimeElapsed && enoughBytesRead)) {
+                            lastEmittedBytes = downloadedBytes
+                            lastEmitTimeNs = nowNs
+                            onProgress(downloadedBytes, totalBytes)
+                        }
                     }
+                    output.flush()
                     output.fd.sync()
                 }
             }
@@ -99,11 +117,21 @@ class GitHubHttpUpdateTransport(
                 tempFile.delete()
                 throw IOException("Downloaded APK file is empty.")
             }
+            if (totalBytes > 0L && downloadedBytes != totalBytes) {
+                tempFile.delete()
+                throw IOException("Incomplete APK download ($downloadedBytes of $totalBytes bytes received).")
+            }
+
+            onProgress(downloadedBytes, totalBytes)
 
             if (destinationFile.exists()) destinationFile.delete()
             if (!tempFile.renameTo(destinationFile)) {
                 tempFile.copyTo(destinationFile, overwrite = true)
                 tempFile.delete()
+            }
+            if (!destinationFile.exists() || destinationFile.length() != downloadedBytes) {
+                destinationFile.delete()
+                throw IOException("Failed to save downloaded APK file.")
             }
         } catch (ce: CancellationException) {
             tempFile.delete()
@@ -133,10 +161,16 @@ class GitHubHttpUpdateTransport(
                 readTimeout = readTimeoutMs
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", acceptHeader)
+                setRequestProperty("Accept-Encoding", "identity")
             }
 
             val code = connection.responseCode
-            if (code in 300..399) {
+            if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                code == HttpURLConnection.HTTP_SEE_OTHER ||
+                code == 307 ||
+                code == 308
+            ) {
                 val location = connection.getHeaderField("Location").orEmpty().trim()
                 connection.disconnect()
                 if (location.isBlank()) {

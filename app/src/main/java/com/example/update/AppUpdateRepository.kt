@@ -1,6 +1,9 @@
 package com.example.update
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.net.UnknownHostException
@@ -9,7 +12,8 @@ class AppUpdateRepository(
     private val transport: UpdateTransport,
     private val apkVerifier: ApkVerifier,
     private val updatesCacheDir: File,
-    private val installedVersion: InstalledAppVersion
+    private val installedVersion: InstalledAppVersion,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
 
     suspend fun checkForUpdate(settings: UpdateSettings): UpdateCheckOutcome {
@@ -64,35 +68,58 @@ class AppUpdateRepository(
             return UpdateDownloadOutcome.Error("Update download blocked: APK URL is not an official GitHub asset.")
         }
 
-        val targetFile = File(updatesCacheDir, "natish-court-piece-update.apk")
+        val targetFile = File(updatesCacheDir, UPDATE_APK_FILENAME)
         return try {
-            cleanStaleApks(except = null)
-            transport.downloadFile(manifest.apkUrl, targetFile, onProgress)
+            val existingVerified = withContext(ioDispatcher) {
+                if (targetFile.exists() && targetFile.isFile && targetFile.length() > 1024L) {
+                    val existingCheck = apkVerifier.verifyApk(targetFile, manifest, installedVersion)
+                    if (existingCheck is ApkVerificationResult.Valid) {
+                        true
+                    } else {
+                        cleanStaleApks(except = null)
+                        false
+                    }
+                } else {
+                    cleanStaleApks(except = null)
+                    false
+                }
+            }
+
+            if (!existingVerified) {
+                transport.downloadFile(manifest.apkUrl, targetFile, onProgress)
+            }
 
             onVerifying()
-            when (val verification = apkVerifier.verifyApk(targetFile, manifest, installedVersion)) {
+            val verification = withContext(ioDispatcher) {
+                if (!targetFile.exists() || targetFile.length() <= 0L) {
+                    ApkVerificationResult.Invalid("Downloaded APK file is missing or empty.")
+                } else {
+                    apkVerifier.verifyApk(targetFile, manifest, installedVersion)
+                }
+            }
+            when (verification) {
                 is ApkVerificationResult.Valid -> UpdateDownloadOutcome.Verified(targetFile, manifest)
                 is ApkVerificationResult.Invalid -> {
-                    targetFile.delete()
+                    withContext(ioDispatcher) { targetFile.delete() }
                     UpdateDownloadOutcome.Error(verification.reason)
                 }
             }
         } catch (ce: CancellationException) {
-            targetFile.delete()
+            withContext(ioDispatcher) { targetFile.delete() }
             UpdateDownloadOutcome.Cancelled
         } catch (se: SecurityUntrustedUrlException) {
-            targetFile.delete()
+            withContext(ioDispatcher) { targetFile.delete() }
             UpdateDownloadOutcome.Error(se.message ?: "Blocked untrusted APK download source.")
         } catch (e: IOException) {
-            targetFile.delete()
+            withContext(ioDispatcher) { targetFile.delete() }
             val msg = if (e is UnknownHostException) {
-                "Connection lost while downloading the update. Please try again."
+                "No internet connection while downloading the update. Please check your network and retry."
             } else {
-                e.message?.takeIf { it.isNotBlank() } ?: "Download interrupted. Please try again."
+                e.message?.takeIf { it.isNotBlank() } ?: "Download interrupted. Please tap Retry to try again."
             }
             UpdateDownloadOutcome.Error(msg)
         } catch (t: Throwable) {
-            targetFile.delete()
+            withContext(ioDispatcher) { targetFile.delete() }
             UpdateDownloadOutcome.Error(t.message?.takeIf { it.isNotBlank() } ?: "Failed to download APK update.")
         }
     }
@@ -104,6 +131,10 @@ class AppUpdateRepository(
                 file.delete()
             }
         }
+    }
+
+    companion object {
+        private const val UPDATE_APK_FILENAME = "natish-court-piece-update.apk"
     }
 
     private suspend fun fetchManifestFromUrl(url: String): UpdateManifest {

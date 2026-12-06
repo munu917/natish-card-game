@@ -59,5 +59,6 @@ data class UpdateUiState(
     val downloadProgress: Float? = null,
     val verifiedApkPath: String? = null,
     val showPermissionExplanation: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val canRetryDownload: Boolean = false
 )

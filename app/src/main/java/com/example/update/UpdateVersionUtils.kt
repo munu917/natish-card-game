@@ -10,6 +10,7 @@ object TrustedGitHubUrlValidator {
         "raw.githubusercontent.com",
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
         "codeload.github.com"
     )
 
@@ -54,7 +55,10 @@ object TrustedGitHubUrlValidator {
         val host = uri.host?.lowercase().orEmpty()
         val path = uri.path.orEmpty()
         if (path.isBlank()) return false
-        if (host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com") {
+        if (host == "objects.githubusercontent.com" ||
+            host == "release-assets.githubusercontent.com" ||
+            host == "github-releases.githubusercontent.com"
+        ) {
             return true
         }
         return path.endsWith(".apk", ignoreCase = true)

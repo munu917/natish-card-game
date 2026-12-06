@@ -76,6 +76,16 @@ class AppUpdateTest {
                 "https://objects.githubusercontent.com/github-production-release-asset-12345"
             )
         )
+        assertTrue(
+            TrustedGitHubUrlValidator.isTrustedApkDownloadUrl(
+                "https://release-assets.githubusercontent.com/github-production-release-asset-12345"
+            )
+        )
+        assertTrue(
+            TrustedGitHubUrlValidator.isTrustedApkDownloadUrl(
+                "https://github-releases.githubusercontent.com/github-production-release-asset-12345"
+            )
+        )
         assertFalse(
             TrustedGitHubUrlValidator.isTrustedApkDownloadUrl(
                 "http://github.com/natish/court-piece/releases/download/v1.1/app-debug.apk"

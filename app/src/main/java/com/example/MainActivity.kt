@@ -105,6 +105,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 
 const val ROUTE_LOBBY = "lobby"
@@ -163,34 +164,41 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
         }
     )
 
-    val updateUiState by updateViewModel.uiState.collectAsStateWithLifecycle()
-    val pendingInstallFile by updateViewModel.pendingInstallFile.collectAsStateWithLifecycle()
-
     val installPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         updateViewModel.onPermissionSettingsReturned()
     }
 
+    val installApkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        updateViewModel.onInstallerReturned()
+    }
+
     LaunchedEffect(updateViewModel) {
         updateViewModel.checkOnLaunchIfNeeded()
     }
 
-    LaunchedEffect(pendingInstallFile) {
-        val apkFile = pendingInstallFile ?: return@LaunchedEffect
-        updateViewModel.consumePendingInstallFile()
-        runCatching {
-            val authority = "${context.packageName}.fileprovider"
-            val apkUri = FileProvider.getUriForFile(context, authority, apkFile)
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    LaunchedEffect(updateViewModel) {
+        updateViewModel.installEvents.collect { apkFile ->
+            runCatching {
+                if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
+                    throw IllegalStateException("Downloaded APK file is missing or empty.")
+                }
+                val authority = "${context.packageName}.fileprovider"
+                val apkUri = FileProvider.getUriForFile(context, authority, apkFile)
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                }
+                installApkLauncher.launch(installIntent)
+            }.onFailure { err ->
+                updateViewModel.onInstallerLaunchFailed(
+                    err.localizedMessage ?: "Unable to open Android package installer."
+                )
             }
-            context.startActivity(installIntent)
-        }.onFailure { err ->
-            updateViewModel.onInstallerLaunchFailed(
-                err.localizedMessage ?: "Unable to open Android package installer."
-            )
         }
     }
 
@@ -273,7 +281,7 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
                         currentUserId = uid,
                         defaultDisplayName = defaultName,
                         auth = auth,
-                        updateUiState = updateUiState,
+                        updateUiStateFlow = updateViewModel.uiState,
                         onCheckForUpdates = { updateViewModel.checkManually() },
                         onOpenAvailableUpdate = { updateViewModel.reopenAvailableUpdateDialog() },
                         onSaveUpdateSettings = { repo, manifestUrl ->
@@ -293,47 +301,66 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
         }
     }
 
-    if (!showBrandingSplash) {
-        val availableManifest = updateUiState.availableManifest
-        if (updateUiState.showUpdateDialog && availableManifest != null) {
-            UpdateAvailableDialog(
-                manifest = availableManifest,
-                installedVersionName = updateUiState.installedVersion.versionName,
-                onUpdateNow = { updateViewModel.startUpdateDownload() },
-                onLater = { updateViewModel.dismissUpdateDialog() }
-            )
+    UpdateDialogsOverlay(
+        updateViewModel = updateViewModel,
+        visible = !showBrandingSplash,
+        onOpenInstallPermissionSettings = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                )
+                installPermissionLauncher.launch(intent)
+            } else {
+                updateViewModel.onPermissionSettingsReturned()
+            }
         }
+    )
+}
 
-        if (updateUiState.isDownloading || updateUiState.isVerifying) {
-            UpdateDownloadProgressDialog(
-                uiState = updateUiState,
-                onCancel = { updateViewModel.cancelDownload() }
-            )
-        }
+@Composable
+private fun UpdateDialogsOverlay(
+    updateViewModel: AppUpdateViewModel,
+    visible: Boolean,
+    onOpenInstallPermissionSettings: () -> Unit
+) {
+    if (!visible) return
+    val updateUiState by updateViewModel.uiState.collectAsStateWithLifecycle()
 
-        if (updateUiState.showPermissionExplanation) {
-            InstallPermissionExplanationDialog(
-                onOpenSettings = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:${context.packageName}")
-                        )
-                        installPermissionLauncher.launch(intent)
-                    } else {
-                        updateViewModel.onPermissionSettingsReturned()
-                    }
-                },
-                onLater = { updateViewModel.dismissPermissionExplanation() }
-            )
-        }
+    val availableManifest = updateUiState.availableManifest
+    if (updateUiState.showUpdateDialog && availableManifest != null) {
+        UpdateAvailableDialog(
+            manifest = availableManifest,
+            installedVersionName = updateUiState.installedVersion.versionName,
+            onUpdateNow = { updateViewModel.startUpdateDownload() },
+            onLater = { updateViewModel.dismissUpdateDialog() }
+        )
+    }
 
-        updateUiState.errorMessage?.let { errorMsg ->
-            UpdateErrorDialog(
-                message = errorMsg,
-                onDismiss = { updateViewModel.clearErrorMessage() }
-            )
-        }
+    if (updateUiState.isDownloading || updateUiState.isVerifying) {
+        UpdateDownloadProgressDialog(
+            uiState = updateUiState,
+            onCancel = { updateViewModel.cancelDownload() }
+        )
+    }
+
+    if (updateUiState.showPermissionExplanation) {
+        InstallPermissionExplanationDialog(
+            onOpenSettings = onOpenInstallPermissionSettings,
+            onLater = { updateViewModel.dismissPermissionExplanation() }
+        )
+    }
+
+    updateUiState.errorMessage?.let { errorMsg ->
+        UpdateErrorDialog(
+            message = errorMsg,
+            onRetry = if (updateUiState.canRetryDownload && availableManifest != null) {
+                { updateViewModel.retryUpdateDownload() }
+            } else {
+                null
+            },
+            onDismiss = { updateViewModel.clearErrorMessage() }
+        )
     }
 }
 
@@ -394,7 +421,7 @@ private fun AuthenticatedNavHost(
     currentUserId: String,
     defaultDisplayName: String,
     auth: FirebaseAuth = Firebase.auth,
-    updateUiState: UpdateUiState,
+    updateUiStateFlow: StateFlow<UpdateUiState>,
     onCheckForUpdates: () -> Unit,
     onOpenAvailableUpdate: () -> Unit,
     onSaveUpdateSettings: (String, String) -> Unit
@@ -447,7 +474,7 @@ private fun AuthenticatedNavHost(
                 onSignOut = {
                     signOutUser(credentialManager, scope, auth)
                 },
-                updateUiState = updateUiState,
+                updateUiStateFlow = updateUiStateFlow,
                 onCheckForUpdates = onCheckForUpdates,
                 onOpenAvailableUpdate = onOpenAvailableUpdate,
                 onSaveUpdateSettings = onSaveUpdateSettings

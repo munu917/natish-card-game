@@ -112,12 +112,17 @@ class AndroidApkVerifier(context: Context) : ApkVerifier {
     @Suppress("DEPRECATION")
     private fun readPackageArchiveInfo(pm: PackageManager, apkPath: String): PackageInfo? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val flags = PackageManager.GET_SIGNING_CERTIFICATES.toLong() or PackageManager.GET_SIGNATURES.toLong()
+            pm.getPackageArchiveInfo(apkPath, PackageManager.PackageInfoFlags.of(flags))
+                ?: pm.getPackageArchiveInfo(
+                    apkPath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             pm.getPackageArchiveInfo(
                 apkPath,
-                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
-            )
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES)
+                PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+            ) ?: pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES)
         } else {
             pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
         }
@@ -127,12 +132,13 @@ class AndroidApkVerifier(context: Context) : ApkVerifier {
     private fun readInstalledSignerDigests(pm: PackageManager, packageName: String): Set<String> {
         val info = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val flags = PackageManager.GET_SIGNING_CERTIFICATES.toLong() or PackageManager.GET_SIGNATURES.toLong()
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags))
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pm.getPackageInfo(
                     packageName,
-                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                    PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
                 )
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
             } else {
                 pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
             }
@@ -152,12 +158,13 @@ class AndroidApkVerifier(context: Context) : ApkVerifier {
     @Suppress("DEPRECATION")
     private fun extractSignerDigests(info: PackageInfo): Set<String> {
         val signatures: Array<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val signingInfo = info.signingInfo ?: return emptySet()
-            if (signingInfo.hasMultipleSigners()) {
-                signingInfo.apkContentsSigners
-            } else {
-                signingInfo.signingCertificateHistory
+            val signingInfo = info.signingInfo
+            val modern = when {
+                signingInfo == null -> null
+                signingInfo.hasMultipleSigners() -> signingInfo.apkContentsSigners
+                else -> signingInfo.signingCertificateHistory
             }
+            if (!modern.isNullOrEmpty()) modern else (info.signatures ?: emptyArray())
         } else {
             info.signatures ?: emptyArray()
         }

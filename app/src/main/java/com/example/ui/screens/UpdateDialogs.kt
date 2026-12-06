@@ -61,6 +61,7 @@ import com.example.ui.theme.StatusOnline
 import com.example.ui.theme.StatusReconnecting
 import com.example.update.UpdateManifest
 import com.example.update.UpdateUiState
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -249,16 +250,22 @@ fun UpdateDownloadProgressDialog(
                     }
 
                     val downloadedMb = uiState.downloadedBytes / (1024.0 * 1024.0)
-                    val progressText = if (progress != null && uiState.totalBytes > 0L) {
-                        val totalMb = uiState.totalBytes / (1024.0 * 1024.0)
-                        "${(progress * 100f).roundToInt()}%  (%.2f / %.2f MB)".format(downloadedMb, totalMb)
-                    } else {
-                        "%.2f MB downloaded".format(downloadedMb)
+                    val progressText = when {
+                        uiState.totalBytes > 0L -> {
+                            val totalMb = uiState.totalBytes / (1024.0 * 1024.0)
+                            val pct = ((progress ?: 0f) * 100f).roundToInt().coerceIn(0, 100)
+                            String.format(Locale.US, "%d%%  (%.2f MB / %.2f MB)", pct, downloadedMb, totalMb)
+                        }
+                        uiState.downloadedBytes > 0L -> {
+                            String.format(Locale.US, "%.2f MB downloaded", downloadedMb)
+                        }
+                        else -> "Connecting to GitHub... (0.00 MB)"
                     }
                     Text(
                         text = progressText,
                         style = MaterialTheme.typography.labelMedium,
-                        color = CreamText
+                        color = CreamText,
+                        modifier = Modifier.testTag("update_progress_text")
                     )
                 }
 
@@ -335,6 +342,7 @@ fun InstallPermissionExplanationDialog(
 @Composable
 fun UpdateErrorDialog(
     message: String,
+    onRetry: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -359,16 +367,49 @@ fun UpdateErrorDialog(
             )
         },
         confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = GoldRoyal,
-                    contentColor = EmeraldAbyss
-                ),
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("OK")
+            if (onRetry != null) {
+                Button(
+                    onClick = onRetry,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GoldRoyal,
+                        contentColor = EmeraldAbyss
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("update_retry_button")
+                ) {
+                    Text("Retry", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GoldRoyal,
+                        contentColor = EmeraldAbyss
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("update_error_dismiss_button")
+                ) {
+                    Text("OK")
+                }
             }
+        },
+        dismissButton = if (onRetry != null) {
+            {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    border = BorderStroke(1.dp, EmeraldBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CreamText),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("update_error_dismiss_button")
+                ) {
+                    Text("Close")
+                }
+            }
+        } else {
+            null
         }
     )
 }
