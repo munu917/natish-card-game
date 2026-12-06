@@ -1,7 +1,7 @@
 {
-  "versionCode": 4,
-  "versionName": "1.3",
-  "apkUrl": "https://github.com/munu917/natish-card-game/releases/download/v1.3/Natish-Card-Game-v1.3.apk",
-  "releaseNotes": "- Joker can now be played even when holding cards of the led suit (still cannot lead a normal hand or be played in a reveal trick).\n- Compact Naresh Court popup keeping your hand fully visible.\n- Removed large temporary illegal-move notification banners over the table.\n- Added double-tap and swipe-up card playing with smooth hand-to-table animations.\n- Added horizontal card shake, soft error sound, and subtle vibration on illegal moves.",
+  "versionCode": 5,
+  "versionName": "1.4",
+  "apkUrl": "https://github.com/munu917/natish-card-game/releases/download/v1.4/Natish-Card-Game-v1.4.apk",
+  "releaseNotes": "- Reliable in-app public GitHub Releases APK updater (no GitHub login or external browser needed).\n- Live download progress with MB/percentage display, network interruption handling, and Retry.\n- Pre-install package, version, SHA-256, and signing key verification before opening Android's package installer.\n- Smooth Android 11+ install permission prompt and full preservation of user data, settings, and v1.3 Court Piece rules.",
   "sha256": ""
 }

@@ -94,6 +94,21 @@ class AppUpdateViewModelTest {
         }
     """.trimIndent()
 
+    private val installedV13 = InstalledAppVersion(
+        packageName = "com.aistudio.courtpiece.krmvxq",
+        versionCode = 4L,
+        versionName = "1.3"
+    )
+
+    private val v14ManifestJson = """
+        {
+          "versionCode": 5,
+          "versionName": "1.4",
+          "apkUrl": "https://github.com/munu917/natish-card-game/releases/download/v1.4/Natish-Card-Game-v1.4.apk",
+          "releaseNotes": "- Reliable in-app public GitHub APK updater."
+        }
+    """.trimIndent()
+
     private class FakeSettingsSource(
         initialSettings: UpdateSettings = UpdateSettings(githubRepo = "munu917/natish-card-game")
     ) : UpdateSettingsSource {
@@ -549,5 +564,50 @@ class AppUpdateViewModelTest {
         assertNull(viewModel.uiState.value.errorMessage)
         assertEquals(0, cacheDir.listFiles()?.size ?: 0)
         assertEquals("Update download cancelled.", viewModel.uiState.value.lastStatusMessage)
+    }
+
+    @Test
+    fun v13ToV14UpdateFlowDetectsPublicReleaseDownloadsAndEmitsInstallEvent() = runTest(testDispatcher) {
+        val transport = RecordingUpdateTransport { url ->
+            if (url == releaseV11ManifestUrl) {
+                HttpTextResponse(200, v14ManifestJson)
+            } else {
+                HttpTextResponse(404, "")
+            }
+        }
+        val repo = AppUpdateRepository(
+            transport = transport,
+            apkVerifier = PassingApkVerifier(),
+            updatesCacheDir = tempFolder.newFolder("v13_to_v14"),
+            installedVersion = installedV13,
+            ioDispatcher = testDispatcher
+        )
+
+        val viewModel = AppUpdateViewModel(
+            repository = repo,
+            settingsStore = FakeSettingsSource(),
+            installedVersion = installedV13,
+            canRequestPackageInstalls = { true },
+            connectivityFlow = MutableStateFlow(true),
+            isNetworkConnected = { true },
+            ioDispatcher = testDispatcher
+        )
+
+        viewModel.checkOnLaunchIfNeeded()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.showUpdateDialog)
+        assertEquals("1.4", viewModel.uiState.value.availableManifest?.versionName)
+        assertEquals(5L, viewModel.uiState.value.availableManifest?.versionCode)
+
+        val emitted = async { viewModel.installEvents.first() }
+        viewModel.startUpdateDownload()
+        advanceUntilIdle()
+
+        val apkFile = emitted.await()
+        assertTrue(apkFile.exists())
+        assertEquals(1, transport.downloadRequestCount)
+        assertFalse(viewModel.uiState.value.isDownloading)
+        assertNull(viewModel.uiState.value.errorMessage)
     }
 }
