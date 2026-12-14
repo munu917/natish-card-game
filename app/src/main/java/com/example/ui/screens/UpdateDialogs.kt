@@ -55,6 +55,7 @@ import com.example.ui.theme.EmeraldBorder
 import com.example.ui.theme.EmeraldCardSurface
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.GoldChampagne
+import com.example.ui.theme.GoldHighlight
 import com.example.ui.theme.GoldRoyal
 import com.example.ui.theme.MutedSage
 import com.example.ui.theme.StatusOnline
@@ -74,7 +75,7 @@ fun UpdateAvailableDialog(
     AlertDialog(
         onDismissRequest = onLater,
         containerColor = EmeraldDeep,
-        titleContentColor = GoldChampagne,
+        titleContentColor = GoldHighlight,
         textContentColor = CreamText,
         title = {
             Row(
@@ -107,8 +108,8 @@ fun UpdateAvailableDialog(
                 )
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = EmeraldCardSurface,
-                    border = BorderStroke(1.dp, EmeraldBorder),
+                    color = EmeraldCardSurface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -186,7 +187,7 @@ fun UpdateDownloadProgressDialog(
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = EmeraldDeep,
-            border = BorderStroke(1.5.dp, GoldRoyal),
+            border = BorderStroke(1.8.dp, GoldRoyal),
             shadowElevation = 16.dp,
             modifier = Modifier
                 .widthIn(min = 320.dp, max = 440.dp)
@@ -293,7 +294,7 @@ fun InstallPermissionExplanationDialog(
     AlertDialog(
         onDismissRequest = onLater,
         containerColor = EmeraldDeep,
-        titleContentColor = GoldChampagne,
+        titleContentColor = GoldHighlight,
         textContentColor = CreamText,
         title = {
             Row(
@@ -434,7 +435,7 @@ fun AppSettingsDialog(
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = EmeraldDeep,
-            border = BorderStroke(1.5.dp, GoldRoyal),
+            border = BorderStroke(1.8.dp, GoldRoyal),
             shadowElevation = 18.dp,
             modifier = Modifier
                 .widthIn(min = 340.dp, max = 500.dp)
@@ -459,7 +460,7 @@ fun AppSettingsDialog(
                         Text(
                             text = "App Settings & Updates",
                             style = MaterialTheme.typography.titleMedium,
-                            color = GoldChampagne,
+                            color = GoldHighlight,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -474,8 +475,8 @@ fun AppSettingsDialog(
                 // App Updates Card
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = EmeraldCardSurface,
-                    border = BorderStroke(1.dp, EmeraldBorder),
+                    color = EmeraldCardSurface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(

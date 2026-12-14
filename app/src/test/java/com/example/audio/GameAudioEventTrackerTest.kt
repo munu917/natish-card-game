@@ -162,4 +162,40 @@ class GameAudioEventTrackerTest {
         )
         assertTrue(tracker.onStateChanged(hand2Start, mySeatIndex = 0).isEmpty())
     }
+
+    @Test
+    fun stagedOneSecondViewAndCollectionEmitsCardPlayThenSingleTrickOutcome() {
+        val tracker = GameAudioEventTracker()
+        val trick3 = listOf(
+            trickCard(0, "SA", CardSuit.SPADES, "A"),
+            trickCard(1, "S8", CardSuit.SPADES, "8"),
+            trickCard(2, "S9", CardSuit.SPADES, "9")
+        )
+        val trick4 = trick3 + trickCard(3, "S10", CardSuit.SPADES, "10")
+        val s0 = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTrick = trick3,
+            teamATricks = 0,
+            teamBTricks = 0
+        )
+        tracker.onStateChanged(s0, mySeatIndex = 0)
+
+        // Phase 1: All 4 cards stay centered for 1s, score still 0-0
+        val phase1View = s0.copy(currentTrick = trick4)
+        assertEquals(listOf(GameSoundEffect.CARD_PLAY), tracker.onStateChanged(phase1View, mySeatIndex = 0))
+
+        // Phase 2: Collection animation runs with currentTrick cleared, score still 0-0
+        val phase2Collect = phase1View.copy(
+            currentTrick = emptyList(),
+            lastCompletedTrick = trick4,
+            lastTrickWinnerSeatIndex = 0
+        )
+        assertTrue(tracker.onStateChanged(phase2Collect, mySeatIndex = 0).isEmpty())
+
+        // Phase 3: Score increments -> emits ONLY TRICK_WIN (no duplicate CARD_PLAY)
+        val phase3Scored = phase2Collect.copy(teamATricks = 1)
+        assertEquals(listOf(GameSoundEffect.TRICK_WIN), tracker.onStateChanged(phase3Scored, mySeatIndex = 0))
+    }
 }

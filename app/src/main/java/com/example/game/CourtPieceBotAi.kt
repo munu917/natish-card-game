@@ -6,6 +6,8 @@ import com.example.data.model.PlayingCard
 sealed interface BotAction {
     data class Bid(val level: BidLevel?) : BotAction
     data class SelectTrump(val option: TrumpOption) : BotAction
+    data object SelectTrumpPicker : BotAction
+    data class PickTrumpFromThree(val candidateIndex: Int) : BotAction
     data class DecideNareshCourt(val declare: Boolean) : BotAction
     data object RevealTrump : BotAction
     data class PlayCard(val cardId: String) : BotAction
@@ -20,7 +22,8 @@ object CourtPieceBotAi {
         }
         return when (state.phase) {
             GamePhase.NORMAL_AUCTION -> BotAction.Bid(chooseAuctionBid(state, seatIndex))
-            GamePhase.TRUMP_SELECTION -> BotAction.SelectTrump(chooseTrump(state, seatIndex))
+            GamePhase.TRUMP_SELECTION -> chooseTrumpAction(state, seatIndex)
+            GamePhase.TRUMP_PICKER_SELECTION -> BotAction.PickTrumpFromThree(chooseTrumpPickerIndex(state, seatIndex))
             GamePhase.NARESH_COURT_DECISION -> BotAction.DecideNareshCourt(chooseNareshCourt(state, seatIndex))
             GamePhase.MID_HAND_BIDDING -> BotAction.MidHandBid(chooseMidHandRaise(state, seatIndex))
             GamePhase.TRICK_PLAYING -> {
@@ -30,7 +33,10 @@ object CourtPieceBotAi {
                     BotAction.PlayCard(chooseCardToPlay(state, seatIndex).id)
                 }
             }
-            GamePhase.HAND_FINISHED, GamePhase.MATCH_OVER ->
+            GamePhase.TRUMP_REVEAL_CHECK,
+            GamePhase.TRUMP_PICKER_REVEAL,
+            GamePhase.HAND_FINISHED,
+            GamePhase.MATCH_OVER ->
                 error("Bot cannot act in phase ${state.phase}")
         }
     }
@@ -62,6 +68,34 @@ object CourtPieceBotAi {
         return targetBid
     }
 
+    fun chooseTrumpAction(state: CourtPieceGameState, seatIndex: Int): BotAction {
+        val hand = state.handForSeat(seatIndex)
+        val eligible = CourtPieceEngine.eligibleTrumpOptions(state, seatIndex)
+        val suitScores = listOf(
+            TrumpOption.SPADES,
+            TrumpOption.HEARTS,
+            TrumpOption.DIAMONDS,
+            TrumpOption.CLUBS
+        ).associateWith { option ->
+            val suitCards = hand.filter { !it.joker && it.cardSuit() == option.suit }
+            suitCards.size * 2.0 + suitCards.sumOf { CourtPieceEngine.rankStrength(it.rank) / 14.0 }
+        }
+        val bestSuitEntry = suitScores.maxByOrNull { it.value }
+        if (TrumpOption.JOKER in eligible && (bestSuitEntry == null || bestSuitEntry.value < 4.5)) {
+            return BotAction.SelectTrump(TrumpOption.JOKER)
+        }
+        // If first 5 cards lack any decent suit, bots may choose TRUMP – PICK FROM 3 CARDS
+        if ((bestSuitEntry?.value ?: 0.0) < 3.6 && state.undealtDeck.size == state.playerCount * 3) {
+            return BotAction.SelectTrumpPicker
+        }
+        return BotAction.SelectTrump(bestSuitEntry?.key ?: TrumpOption.SPADES)
+    }
+
+    fun chooseTrumpPickerIndex(state: CourtPieceGameState, seatIndex: Int): Int {
+        val count = state.trumpPickerCandidates.size.coerceAtLeast(1)
+        return ((state.handNumber + seatIndex) % count).coerceIn(0, count - 1)
+    }
+
     fun chooseTrump(state: CourtPieceGameState, seatIndex: Int): TrumpOption {
         val hand = state.handForSeat(seatIndex)
         val eligible = CourtPieceEngine.eligibleTrumpOptions(state, seatIndex)
@@ -86,7 +120,8 @@ object CourtPieceBotAi {
         val hand = state.handForSeat(seatIndex)
         val aces = hand.count { !it.joker && it.rank == "A" }
         val kings = hand.count { !it.joker && it.rank == "K" }
-        val hasJoker = hand.any { it.joker }
+        val hasJoker = hand.any { it.joker } ||
+            (state.usedTrumpPicker && state.bidderSeatIndex == seatIndex && state.pickedTrumpCard?.joker == true)
         // Naresh Court requires all 8 tricks — only declare with an extraordinary monster hand
         return hasJoker && aces >= 3 && (aces + kings) >= 5
     }
@@ -127,10 +162,15 @@ object CourtPieceBotAi {
             CourtPieceEngine.teamForSeat(currentWinnerSeat) == myTeam
         if (partnerWinning) return false
 
-        // Caller knows hidden trump and reveals when holding a trump suit card
+        // Caller knows hidden trump and reveals when holding a trump suit card (or reserved picker card)
         if (seatIndex == state.bidderSeatIndex) {
-            return state.hiddenTrump.suit != CardSuit.NONE &&
-                hand.any { !it.joker && it.cardSuit() == state.hiddenTrump.suit }
+            return state.hiddenTrump.suit != CardSuit.NONE && (
+                hand.any { !it.joker && it.cardSuit() == state.hiddenTrump.suit } ||
+                    (state.usedTrumpPicker &&
+                        state.pickedTrumpCard != null &&
+                        !state.pickedTrumpCard.joker &&
+                        state.pickedTrumpCard.cardSuit() == state.hiddenTrump.suit)
+                )
         }
 
         // Non-caller bot does not peek at hidden trump; reveal if trick isn't already lost to Joker

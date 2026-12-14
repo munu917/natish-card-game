@@ -3,4 +3,15 @@
     <string name="update_github_repo" translatable="false">munu917/natish-card-game</string>
     <string name="update_manifest_url" translatable="false"></string>
     <string name="splash_logo_description">MUNU_EDITZ</string>
+    <string name="trump_picker_button">TRUMP – PICK FROM 3 CARDS</string>
+    <string name="trump_picker_title">Pick Hidden Trump Card</string>
+    <string name="trump_picker_subtitle">Tap 1 of your 3 face-down cards to reserve as hidden trump. The remaining 2 enter your hand.</string>
+    <string name="trump_picker_confirm">Lock In Hidden Trump</string>
+    <string name="trump_picker_private_note">Only you see this card until trump is revealed.</string>
+    <string name="trump_picker_waiting">%1$s is picking hidden trump from 3 cards...</string>
+    <string name="trump_picker_reveal_title">Hidden Trump Revealed!</string>
+    <string name="trump_picker_auto_reveal_title">Final Trick Auto-Reveal!</string>
+    <string name="trump_picker_reveal_returning">Returning to %1$s\'s hand...</string>
+    <string name="trump_picker_reveal_autoplay">Auto-playing %1$s\'s reserved card...</string>
+    <string name="trump_picker_reveal_disqualified">Trump Disqualification — ending hand...</string>
 </resources>

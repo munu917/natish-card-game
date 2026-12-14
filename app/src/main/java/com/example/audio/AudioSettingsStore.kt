@@ -16,9 +16,9 @@ private val Context.audioSettingsDataStore: DataStore<Preferences> by preference
 
 data class AudioSettings(
     val musicEnabled: Boolean = true,
-    val musicVolume: Float = 0.45f,
-    val sfxEnabled: Boolean = false,
-    val sfxVolume: Float = 0f,
+    val musicVolume: Float = 0.40f,
+    val sfxEnabled: Boolean = true,
+    val sfxVolume: Float = 0.55f,
     val illegalMoveSoundEnabled: Boolean = true
 )
 
@@ -37,9 +37,9 @@ class AudioSettingsStore(context: Context) {
     val settingsFlow: Flow<AudioSettings> = appContext.audioSettingsDataStore.data.map { prefs ->
         AudioSettings(
             musicEnabled = prefs[Keys.MUSIC_ENABLED] ?: true,
-            musicVolume = (prefs[Keys.MUSIC_VOLUME] ?: 0.45f).coerceIn(0f, 1f),
-            sfxEnabled = false,
-            sfxVolume = 0f,
+            musicVolume = (prefs[Keys.MUSIC_VOLUME] ?: 0.40f).coerceIn(0f, 1f),
+            sfxEnabled = prefs[Keys.SFX_ENABLED] ?: true,
+            sfxVolume = (prefs[Keys.SFX_VOLUME] ?: 0.55f).coerceIn(0f, 1f),
             illegalMoveSoundEnabled = prefs[Keys.ILLEGAL_MOVE_SOUND_ENABLED] ?: true
         )
     }

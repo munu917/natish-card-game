@@ -21,17 +21,23 @@ import kotlinx.coroutines.launch
 
 class OfflineGameViewModel(
     initialPlayerCount: Int = 4,
-    humanDisplayName: String = "You"
+    humanDisplayName: String = "You",
+    private val botThinkDelayMs: Long = BOT_THINK_DELAY_MS,
+    private val revealDurationMs: Long = TRUMP_PICKER_REVEAL_DURATION_MS,
+    private val trickCompleteDelayMs: Long = TRICK_COMPLETE_HOLD_MS,
+    initialState: CourtPieceGameState? = null
 ) : ViewModel() {
 
     companion object {
         const val HUMAN_UID = "local_human"
         const val HUMAN_SEAT_INDEX = 0
         private const val BOT_THINK_DELAY_MS = 650L
+        const val TRUMP_PICKER_REVEAL_DURATION_MS = 3_000L
+        const val TRICK_COMPLETE_HOLD_MS = 1_440L
     }
 
     private val _gameState = MutableStateFlow(
-        createInitialMatch(
+        initialState ?: createInitialMatch(
             playerCount = if (initialPlayerCount == 6) 6 else 4,
             humanName = humanDisplayName
         )
@@ -48,6 +54,8 @@ class OfflineGameViewModel(
     val isBotThinking: StateFlow<Boolean> = _isBotThinking.asStateFlow()
 
     private var botLoopJob: Job? = null
+    @Volatile
+    private var isTrickTransitionHoldActive: Boolean = false
     private val playerName = humanDisplayName.ifBlank { "You" }
 
     init {
@@ -56,6 +64,7 @@ class OfflineGameViewModel(
 
     fun startNewMatch(playerCount: Int = _gameState.value.playerCount) {
         botLoopJob?.cancel()
+        isTrickTransitionHoldActive = false
         _selectedCardId.value = null
         _statusBanner.value = null
         _gameState.value = createInitialMatch(
@@ -91,6 +100,28 @@ class OfflineGameViewModel(
         }
     }
 
+    fun selectTrumpPickerMode() {
+        val current = _gameState.value
+        when (val res = CourtPieceEngine.startTrumpPickerSelection(current, HUMAN_SEAT_INDEX)) {
+            is EngineResult.InvalidMove -> _statusBanner.value = res.message
+            is EngineResult.Success -> {
+                _gameState.value = res.state
+                scheduleBotTurnIfNeeded()
+            }
+        }
+    }
+
+    fun pickTrumpFromThreeCards(candidateIndex: Int) {
+        val current = _gameState.value
+        when (val res = CourtPieceEngine.pickTrumpFromThreeCards(current, HUMAN_SEAT_INDEX, candidateIndex)) {
+            is EngineResult.InvalidMove -> _statusBanner.value = res.message
+            is EngineResult.Success -> {
+                _gameState.value = res.state
+                scheduleBotTurnIfNeeded()
+            }
+        }
+    }
+
     fun decideNareshCourt(declare: Boolean) {
         val current = _gameState.value
         when (val res = CourtPieceEngine.decideNareshCourt(current, HUMAN_SEAT_INDEX, declare)) {
@@ -103,17 +134,20 @@ class OfflineGameViewModel(
     }
 
     fun revealTrump() {
+        if (isTrickTransitionHoldActive) return
         val current = _gameState.value
         when (val res = CourtPieceEngine.revealTrump(current, HUMAN_SEAT_INDEX)) {
             is EngineResult.InvalidMove -> _statusBanner.value = res.message
             is EngineResult.Success -> {
                 _gameState.value = res.state
                 _statusBanner.value = res.state.statusMessage
+                scheduleBotTurnIfNeeded()
             }
         }
     }
 
     fun playCard(card: PlayingCard) {
+        if (isTrickTransitionHoldActive) return
         val current = _gameState.value
         when (val res = CourtPieceEngine.playCard(current, HUMAN_SEAT_INDEX, card.id)) {
             is EngineResult.InvalidMove -> {
@@ -121,8 +155,12 @@ class OfflineGameViewModel(
             }
             is EngineResult.Success -> {
                 _selectedCardId.value = null
+                val trickCompletedAndContinues =
+                    res.state.totalTricksPlayed > current.totalTricksPlayed &&
+                        res.state.phase != GamePhase.HAND_FINISHED &&
+                        res.state.phase != GamePhase.MATCH_OVER
                 _gameState.value = res.state
-                scheduleBotTurnIfNeeded()
+                scheduleBotTurnIfNeeded(afterTrickCompletion = trickCompletedAndContinues)
             }
         }
     }
@@ -139,6 +177,8 @@ class OfflineGameViewModel(
     }
 
     fun startNextHand() {
+        botLoopJob?.cancel()
+        isTrickTransitionHoldActive = false
         val current = _gameState.value
         when (val res = CourtPieceEngine.startNextHand(current)) {
             is EngineResult.InvalidMove -> _statusBanner.value = res.message
@@ -154,50 +194,95 @@ class OfflineGameViewModel(
         _statusBanner.value = null
     }
 
-    private fun scheduleBotTurnIfNeeded() {
+    private fun scheduleBotTurnIfNeeded(afterTrickCompletion: Boolean = false) {
         botLoopJob?.cancel()
         botLoopJob = viewModelScope.launch {
-            while (true) {
-                val state = _gameState.value
-                val isInteractivePhase = state.phase != GamePhase.HAND_FINISHED &&
-                    state.phase != GamePhase.MATCH_OVER
-                if (!isInteractivePhase || state.currentTurnSeatIndex == HUMAN_SEAT_INDEX) {
+            try {
+                if (afterTrickCompletion && trickCompleteDelayMs > 0L) {
+                    isTrickTransitionHoldActive = true
                     _isBotThinking.value = false
-                    break
+                    delay(trickCompleteDelayMs)
+                    isTrickTransitionHoldActive = false
                 }
-
-                _isBotThinking.value = true
-                delay(BOT_THINK_DELAY_MS)
-
-                val latest = _gameState.value
-                if (latest.phase == GamePhase.HAND_FINISHED ||
-                    latest.phase == GamePhase.MATCH_OVER ||
-                    latest.currentTurnSeatIndex == HUMAN_SEAT_INDEX
-                ) {
-                    _isBotThinking.value = false
-                    break
-                }
-
-                val botSeat = latest.currentTurnSeatIndex
-                val action = CourtPieceBotAi.decideNextAction(latest, botSeat)
-                val result = when (action) {
-                    is BotAction.Bid -> CourtPieceEngine.submitAuctionBid(latest, botSeat, action.level)
-                    is BotAction.SelectTrump -> CourtPieceEngine.selectNormalTrump(latest, botSeat, action.option)
-                    is BotAction.DecideNareshCourt -> CourtPieceEngine.decideNareshCourt(latest, botSeat, action.declare)
-                    is BotAction.RevealTrump -> CourtPieceEngine.revealTrump(latest, botSeat)
-                    is BotAction.PlayCard -> CourtPieceEngine.playCard(latest, botSeat, action.cardId)
-                    is BotAction.MidHandBid -> CourtPieceEngine.submitMidHandBid(latest, botSeat, action.raised)
-                }
-
-                if (result is EngineResult.Success) {
-                    _gameState.value = result.state
-                    if (action is BotAction.RevealTrump) {
-                        _statusBanner.value = result.state.statusMessage
+                while (true) {
+                    val state = _gameState.value
+                    if (state.phase == GamePhase.TRUMP_PICKER_REVEAL) {
+                        _isBotThinking.value = true
+                        delay(revealDurationMs)
+                        val latestReveal = _gameState.value
+                        if (latestReveal.phase != GamePhase.TRUMP_PICKER_REVEAL) continue
+                        when (val completeRes = CourtPieceEngine.completeTrumpPickerReveal(latestReveal)) {
+                            is EngineResult.Success -> {
+                                _gameState.value = completeRes.state
+                            }
+                            is EngineResult.InvalidMove -> {
+                                _statusBanner.value = completeRes.message
+                                _isBotThinking.value = false
+                                break
+                            }
+                        }
+                        continue
                     }
-                } else {
-                    _isBotThinking.value = false
-                    break
+
+                    val isInteractivePhase = state.phase != GamePhase.HAND_FINISHED &&
+                        state.phase != GamePhase.MATCH_OVER &&
+                        state.phase != GamePhase.TRUMP_REVEAL_CHECK
+                    if (!isInteractivePhase || state.currentTurnSeatIndex == HUMAN_SEAT_INDEX) {
+                        _isBotThinking.value = false
+                        break
+                    }
+
+                    _isBotThinking.value = true
+                    delay(botThinkDelayMs)
+
+                    val latest = _gameState.value
+                    if (latest.phase == GamePhase.TRUMP_PICKER_REVEAL) {
+                        continue
+                    }
+                    if (latest.phase == GamePhase.HAND_FINISHED ||
+                        latest.phase == GamePhase.MATCH_OVER ||
+                        latest.phase == GamePhase.TRUMP_REVEAL_CHECK ||
+                        latest.currentTurnSeatIndex == HUMAN_SEAT_INDEX
+                    ) {
+                        _isBotThinking.value = false
+                        break
+                    }
+
+                    val botSeat = latest.currentTurnSeatIndex
+                    val action = CourtPieceBotAi.decideNextAction(latest, botSeat)
+                    val result = when (action) {
+                        is BotAction.Bid -> CourtPieceEngine.submitAuctionBid(latest, botSeat, action.level)
+                        is BotAction.SelectTrump -> CourtPieceEngine.selectNormalTrump(latest, botSeat, action.option)
+                        is BotAction.SelectTrumpPicker -> CourtPieceEngine.startTrumpPickerSelection(latest, botSeat)
+                        is BotAction.PickTrumpFromThree -> CourtPieceEngine.pickTrumpFromThreeCards(latest, botSeat, action.candidateIndex)
+                        is BotAction.DecideNareshCourt -> CourtPieceEngine.decideNareshCourt(latest, botSeat, action.declare)
+                        is BotAction.RevealTrump -> CourtPieceEngine.revealTrump(latest, botSeat)
+                        is BotAction.PlayCard -> CourtPieceEngine.playCard(latest, botSeat, action.cardId)
+                        is BotAction.MidHandBid -> CourtPieceEngine.submitMidHandBid(latest, botSeat, action.raised)
+                    }
+
+                    if (result is EngineResult.Success) {
+                        val trickCompletedAndContinues =
+                            result.state.totalTricksPlayed > latest.totalTricksPlayed &&
+                                result.state.phase != GamePhase.HAND_FINISHED &&
+                                result.state.phase != GamePhase.MATCH_OVER
+                        _gameState.value = result.state
+                        if (action is BotAction.RevealTrump) {
+                            _statusBanner.value = result.state.statusMessage
+                        }
+                        if (trickCompletedAndContinues && trickCompleteDelayMs > 0L) {
+                            isTrickTransitionHoldActive = true
+                            _isBotThinking.value = false
+                            delay(trickCompleteDelayMs)
+                            isTrickTransitionHoldActive = false
+                        }
+                    } else {
+                        _isBotThinking.value = false
+                        break
+                    }
                 }
+            } finally {
+                isTrickTransitionHoldActive = false
             }
         }
     }

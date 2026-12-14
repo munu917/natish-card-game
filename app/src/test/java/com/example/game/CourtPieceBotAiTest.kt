@@ -43,6 +43,12 @@ class CourtPieceBotAiTest {
                     state = next.state
                     continue
                 }
+                if (state.phase == GamePhase.TRUMP_PICKER_REVEAL) {
+                    val completed = CourtPieceEngine.completeTrumpPickerReveal(state)
+                    assertTrue("Failed to complete Trump Picker reveal: $completed", completed is EngineResult.Success)
+                    state = (completed as EngineResult.Success).state
+                    continue
+                }
 
                 val seat = state.currentTurnSeatIndex
                 val action = CourtPieceBotAi.decideNextAction(state, seat)
@@ -51,6 +57,8 @@ class CourtPieceBotAiTest {
                         state, seat, action.level
                     ) { CourtPieceEngine.shuffledDeck(playerCount, rng) }
                     is BotAction.SelectTrump -> CourtPieceEngine.selectNormalTrump(state, seat, action.option)
+                    is BotAction.SelectTrumpPicker -> CourtPieceEngine.startTrumpPickerSelection(state, seat)
+                    is BotAction.PickTrumpFromThree -> CourtPieceEngine.pickTrumpFromThreeCards(state, seat, action.candidateIndex)
                     is BotAction.DecideNareshCourt -> CourtPieceEngine.decideNareshCourt(state, seat, action.declare)
                     is BotAction.RevealTrump -> CourtPieceEngine.revealTrump(state, seat)
                     is BotAction.PlayCard -> CourtPieceEngine.playCard(state, seat, action.cardId)
@@ -129,6 +137,53 @@ class CourtPieceBotAiTest {
             for (obs in 2 until playerCount step 2) {
                 assertEquals(8, state.handForSeat(obs).size)
             }
+        }
+    }
+
+    @Test
+    fun botAiCompletesTrumpPickerHandsCleanlyIn4PAnd6P() {
+        for (playerCount in listOf(4, 6)) {
+            val rng = Random(1234L + playerCount)
+            var state = CourtPieceEngine.startNewMatch(
+                seats = makeSeats(playerCount),
+                initialDealerSeatIndex = 0,
+                deck = CourtPieceEngine.shuffledDeck(playerCount, rng)
+            )
+            var forcedPickerThisHand = false
+            var steps = 0
+            while (state.phase != GamePhase.HAND_FINISHED && state.phase != GamePhase.MATCH_OVER && steps < 300) {
+                steps++
+                if (state.phase == GamePhase.TRUMP_PICKER_REVEAL) {
+                    val res = CourtPieceEngine.completeTrumpPickerReveal(state)
+                    assertTrue("completeTrumpPickerReveal failed in ${playerCount}P: $res", res is EngineResult.Success)
+                    state = (res as EngineResult.Success).state
+                    continue
+                }
+                val seat = state.currentTurnSeatIndex
+                val action = if (state.phase == GamePhase.TRUMP_SELECTION && !forcedPickerThisHand) {
+                    forcedPickerThisHand = true
+                    BotAction.SelectTrumpPicker
+                } else {
+                    CourtPieceBotAi.decideNextAction(state, seat)
+                }
+                val res = when (action) {
+                    is BotAction.Bid -> CourtPieceEngine.submitAuctionBid(
+                        state, seat, action.level
+                    ) { CourtPieceEngine.shuffledDeck(playerCount, rng) }
+                    is BotAction.SelectTrump -> CourtPieceEngine.selectNormalTrump(state, seat, action.option)
+                    is BotAction.SelectTrumpPicker -> CourtPieceEngine.startTrumpPickerSelection(state, seat)
+                    is BotAction.PickTrumpFromThree -> CourtPieceEngine.pickTrumpFromThreeCards(state, seat, action.candidateIndex)
+                    is BotAction.DecideNareshCourt -> CourtPieceEngine.decideNareshCourt(state, seat, action.declare)
+                    is BotAction.RevealTrump -> CourtPieceEngine.revealTrump(state, seat)
+                    is BotAction.PlayCard -> CourtPieceEngine.playCard(state, seat, action.cardId)
+                    is BotAction.MidHandBid -> CourtPieceEngine.submitMidHandBid(state, seat, action.raised)
+                }
+                assertTrue("Trump Picker bot step failed in ${playerCount}P at phase=${state.phase}: $res", res is EngineResult.Success)
+                state = (res as EngineResult.Success).state
+            }
+            assertTrue(forcedPickerThisHand)
+            assertTrue(state.phase == GamePhase.HAND_FINISHED || state.phase == GamePhase.MATCH_OVER)
+            assertEquals(0, state.currentTrick.size)
         }
     }
 }

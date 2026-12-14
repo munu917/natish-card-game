@@ -107,7 +107,12 @@
         },
         "phase": {
           "type": "string",
-          "enum": ["LOBBY", "AWAITING_RULEBOOK", "TABLE_PREVIEW"],
+          "enum": [
+            "LOBBY", "NORMAL_AUCTION", "TRUMP_SELECTION", "TRUMP_PICKER_SELECTION",
+            "DEAL_REMAINING_3", "REDEAL_NEEDED", "NARESH_COURT_DECISION", "NARESH_COURT_RESTORE",
+            "TRICK_PLAYING", "MID_HAND_BIDDING", "TRUMP_REVEAL_CHECK",
+            "TRICK_8_PICKER_AUTO_REVEAL", "TRUMP_PICKER_REVEAL", "HAND_FINISHED", "MATCH_OVER"
+          ],
           "description": "Current table UI phase."
         },
         "direction": {
@@ -145,12 +150,32 @@
         },
         "trumpSuit": {
           "type": "string",
-          "enum": ["NONE", "SPADES", "HEARTS", "DIAMONDS", "CLUBS"],
+          "enum": ["NONE", "SPADES", "HEARTS", "DIAMONDS", "CLUBS", "JOKER"],
           "description": "Publicly visible trump suit once revealed, or NONE."
         },
         "trumpRevealed": {
           "type": "boolean",
           "description": "Whether the trump suit is currently revealed on the table."
+        },
+        "trumpRevealerSeatIndex": {
+          "type": "integer",
+          "description": "Seat index of the player who revealed hidden trump (-1 if none)."
+        },
+        "trumpRevealChecks": {
+          "type": "object",
+          "description": "Map of opponent uid to boolean indicating whether that opponent holds the revealed trump suit."
+        },
+        "usedTrumpPicker": {
+          "type": "boolean",
+          "description": "Whether the bidder selected TRUMP - PICK FROM 3 CARDS for this hand."
+        },
+        "trumpPickerAutoPlayOnReturn": {
+          "type": "boolean",
+          "description": "True when the final trick auto-reveal is waiting to play the returned physical Trump card."
+        },
+        "revealedPickerCard": {
+          "type": "object",
+          "description": "Publicly shown reserved Trump Picker card during the 2-second reveal window or disqualification."
         },
         "teamAScore": {
           "type": "integer",
@@ -171,6 +196,10 @@
         "currentTrick": {
           "type": "array",
           "description": "Public face-up cards currently played to the center trick."
+        },
+        "completedTrickCards": {
+          "type": "array",
+          "description": "Flattened history of cards played in completed tricks of the current hand."
         },
         "createdAt": {
           "type": "string",

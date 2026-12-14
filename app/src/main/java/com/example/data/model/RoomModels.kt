@@ -80,6 +80,11 @@ data class GameRoom(
     val trumpSuit: String = "NONE",
     val trumpRevealed: Boolean = false,
     val revealedThisTrickByCaller: Boolean = false,
+    val trumpRevealerSeatIndex: Int = -1,
+    val trumpRevealChecks: Map<String, Boolean> = emptyMap(),
+    val usedTrumpPicker: Boolean = false,
+    val trumpPickerAutoPlayOnReturn: Boolean = false,
+    val revealedPickerCard: PlayingCard? = null,
     val nareshCourt: Boolean = false,
     val teamAScore: Int = 0,
     val teamBScore: Int = 0,
@@ -91,6 +96,7 @@ data class GameRoom(
     val teamBTricks: Int = 0,
     val currentTrick: List<TrickCard> = emptyList(),
     val lastCompletedTrick: List<TrickCard> = emptyList(),
+    val completedTrickCards: List<TrickCard> = emptyList(),
     val lastTrickWinnerSeatIndex: Int = -1,
     val winningTeam: Int = -1,
     val lastHandOutcome: String = "",
@@ -120,6 +126,9 @@ data class TrumpSecret(
     val roomId: String = "",
     val callerUid: String = "",
     val trumpOption: String = "NONE",
+    val pickerCandidates: List<PlayingCard> = emptyList(),
+    val pickedCard: PlayingCard? = null,
+    val pickedCardIsJoker: Boolean = false,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
@@ -130,6 +139,7 @@ data class DealerPool(
     val roomId: String = "",
     val hostUid: String = "",
     val remainingByUid: Map<String, List<PlayingCard>> = emptyMap(),
+    val secondThreeByUid: Map<String, List<PlayingCard>> = emptyMap(),
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 

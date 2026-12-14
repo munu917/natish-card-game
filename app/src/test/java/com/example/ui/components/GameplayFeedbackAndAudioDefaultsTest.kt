@@ -18,12 +18,13 @@ class GameplayFeedbackAndAudioDefaultsTest {
     }
 
     @Test
-    fun audioSettingsEnableLowVolumeIllegalMoveToneAndKeepNormalCardSfxMuted() {
+    fun audioSettingsEnableMusicSfxAndIllegalMoveToneByDefault() {
         val defaults = AudioSettings()
         assertTrue(defaults.illegalMoveSoundEnabled)
         assertTrue(defaults.musicEnabled)
-        assertFalse(defaults.sfxEnabled)
-        assertEquals(0f, defaults.sfxVolume, 0.0001f)
+        assertTrue(defaults.musicVolume in 0.2f..0.7f)
+        assertTrue(defaults.sfxEnabled)
+        assertTrue(defaults.sfxVolume in 0.25f..0.75f)
         assertTrue(GameAudioManager.ILLEGAL_MOVE_VOLUME in 0.05f..0.35f)
     }
 

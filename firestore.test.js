@@ -63,6 +63,11 @@ function makeRoomPayload(roomId, roomCode, hostUid, playerCount = 4, ts = pastDa
     trumpSuit: "NONE",
     trumpRevealed: false,
     revealedThisTrickByCaller: false,
+    trumpRevealerSeatIndex: -1,
+    trumpRevealChecks: {},
+    usedTrumpPicker: false,
+    trumpPickerAutoPlayOnReturn: false,
+    revealedPickerCard: null,
     nareshCourt: false,
     teamAScore: 0,
     teamBScore: 0,
@@ -74,6 +79,7 @@ function makeRoomPayload(roomId, roomCode, hostUid, playerCount = 4, ts = pastDa
     teamBTricks: 0,
     currentTrick: [],
     lastCompletedTrick: [],
+    completedTrickCards: [],
     lastTrickWinnerSeatIndex: -1,
     winningTeam: -1,
     lastHandOutcome: "",
@@ -645,4 +651,331 @@ test("Voice chat streams: seated members read/write own stream; spoofing, invali
     })
   );
 });
+
+test("TRUMP_REVEAL_CHECK phase: opponents report only own check key, cannot tamper scores or other UIDs", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const ts = pastDate(5000);
+
+  const batch = aliceDb.batch();
+  batch.set(aliceDb.collection("rooms").doc("room_trc"), makeRoomPayload("room_trc", "TRC202", ALICE_UID, 4, ts));
+  batch.set(aliceDb.collection("roomCodes").doc("TRC202"), makeRoomCodePayload("room_trc", ALICE_UID, 4, ts));
+  await assertSucceeds(batch.commit());
+
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_trc").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      seats: [makeSeat(ALICE_UID, "Alice", 0, 0, true), makeSeat(BOB_UID, "Bob", 1, 1, true)],
+      connectionStates: { [ALICE_UID]: "ONLINE", [BOB_UID]: "ONLINE" },
+      heartbeats: { [ALICE_UID]: ts, [BOB_UID]: pastDate(2000) },
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Host Alice enters TRUMP_REVEAL_CHECK after revealing Spades
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_trc").update({
+      status: "PLAYING",
+      phase: "TRUMP_REVEAL_CHECK",
+      trumpSuit: "SPADES",
+      trumpRevealed: true,
+      revealedThisTrickByCaller: true,
+      trumpRevealerSeatIndex: 0,
+      trumpRevealChecks: {},
+      currentTurnSeatIndex: 0,
+      currentTurnUid: ALICE_UID,
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Opponent Bob CANNOT forge another user's check key or modify normalPenaltyA
+  await assertFails(
+    bobDb.collection("rooms").doc("room_trc").update({
+      trumpRevealChecks: { [CHARLIE_UID]: false },
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("rooms").doc("room_trc").update({
+      trumpRevealChecks: { [BOB_UID]: false },
+      normalPenaltyA: 10,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("rooms").doc("room_trc").update({
+      phase: "HAND_FINISHED",
+      lastHandOutcome: "BID_SUCCEEDED",
+      trumpRevealChecks: { [BOB_UID]: false },
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Non-member Charlie is denied
+  await assertFails(
+    charlieDb.collection("rooms").doc("room_trc").update({
+      trumpRevealChecks: { [CHARLIE_UID]: false },
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Opponent Bob CAN write his own check key and finalize DISQUALIFIED_TRUMP_REVEAL
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_trc").update({
+      phase: "HAND_FINISHED",
+      revealedThisTrickByCaller: false,
+      trumpRevealChecks: { [BOB_UID]: false },
+      lastHandOutcome: "DISQUALIFIED_TRUMP_REVEAL",
+      lastHandMessage: "Trump Disqualification!",
+      statusMessage: "Trump Disqualification!",
+      updatedAt: pastDate(900),
+    })
+  );
+});
+
+test("Trump Picker: candidate & secret privacy enforced, Joker in reserved secret unlocks Naresh Court, and TRUMP_REVEAL_CHECK transitions to TRUMP_PICKER_REVEAL", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(5000);
+
+  const batch = aliceDb.batch();
+  batch.set(aliceDb.collection("rooms").doc("room_picker"), makeRoomPayload("room_picker", "PKR303", ALICE_UID, 4, ts));
+  batch.set(aliceDb.collection("roomCodes").doc("PKR303"), makeRoomCodePayload("room_picker", ALICE_UID, 4, ts));
+  await assertSucceeds(batch.commit());
+
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_picker").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      seats: [makeSeat(ALICE_UID, "Alice", 0, 0, true), makeSeat(BOB_UID, "Bob", 1, 1, true)],
+      connectionStates: { [ALICE_UID]: "ONLINE", [BOB_UID]: "ONLINE" },
+      heartbeats: { [ALICE_UID]: ts, [BOB_UID]: pastDate(2000) },
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Deal empty-joker hands initially (Joker will be in Bob's 3-card second distribution)
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_picker").collection("playerHands").doc(BOB_UID).set({
+      roomId: "room_picker",
+      playerUid: BOB_UID,
+      cards: [{ id: "H10", suit: "HEARTS", rank: "10", joker: false }],
+      handCount: 1,
+      jokerInFirstFive: false,
+      hasJoker: false,
+      updatedAt: pastDate(1800),
+    })
+  );
+
+  // Host sets PLAYING / TRUMP_SELECTION with Bob as winning bidder
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_picker").update({
+      status: "PLAYING",
+      phase: "TRUMP_SELECTION",
+      highestBid: "SIX",
+      highestBidderSeatIndex: 1,
+      bidderSeatIndex: 1,
+      bidderUid: BOB_UID,
+      currentTurnSeatIndex: 1,
+      currentTurnUid: BOB_UID,
+      updatedAt: pastDate(1600),
+    })
+  );
+
+  // Bob selects Trump Picker mode -> DEAL_REMAINING_3
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_picker").update({
+      phase: "DEAL_REMAINING_3",
+      usedTrumpPicker: true,
+      finalBid: "SIX",
+      finalBidTarget: 6,
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Host Alice writes Bob's 3-card pickerCandidates to trumpSecret/{BOB_UID} during DEAL_REMAINING_3 -> allowed
+  const candidates = [
+    { id: "DK", suit: "DIAMONDS", rank: "K", joker: false },
+    { id: "JOKER", suit: "NONE", rank: "JOKER", joker: true },
+    { id: "C9", suit: "CLUBS", rank: "9", joker: false },
+  ];
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_picker").collection("trumpSecret").doc(BOB_UID).set({
+      roomId: "room_picker",
+      callerUid: BOB_UID,
+      trumpOption: "NONE",
+      pickerCandidates: candidates,
+      pickedCard: null,
+      pickedCardIsJoker: false,
+      updatedAt: pastDate(1400),
+    })
+  );
+
+  // Host cannot tamper with pickedCard during DEAL_REMAINING_3
+  await assertFails(
+    aliceDb.collection("rooms").doc("room_picker").collection("trumpSecret").doc(BOB_UID).set({
+      roomId: "room_picker",
+      callerUid: BOB_UID,
+      trumpOption: "JOKER",
+      pickerCandidates: [],
+      pickedCard: { id: "JOKER", suit: "NONE", rank: "JOKER", joker: true },
+      pickedCardIsJoker: true,
+      updatedAt: pastDate(1350),
+    })
+  );
+
+  // Host moves room to TRUMP_PICKER_SELECTION
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_picker").update({
+      phase: "TRUMP_PICKER_SELECTION",
+      currentTurnSeatIndex: 1,
+      currentTurnUid: BOB_UID,
+      updatedAt: pastDate(1300),
+    })
+  );
+
+  // Host Alice still CANNOT read Bob's trumpSecret during TRUMP_PICKER_SELECTION
+  await assertFails(
+    aliceDb.collection("rooms").doc("room_picker").collection("trumpSecret").doc(BOB_UID).get()
+  );
+
+  // Bob picks the Joker as reserved Trump Picker card and enters NARESH_COURT_DECISION
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_picker").collection("trumpSecret").doc(BOB_UID).update({
+      trumpOption: "JOKER",
+      pickerCandidates: [],
+      pickedCard: { id: "JOKER", suit: "NONE", rank: "JOKER", joker: true },
+      pickedCardIsJoker: true,
+      updatedAt: pastDate(1200),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_picker").update({
+      phase: "NARESH_COURT_DECISION",
+      currentTurnUid: "",
+      updatedAt: pastDate(1150),
+    })
+  );
+
+  // Host Alice still CANNOT read Bob's trumpSecret during NARESH_COURT_DECISION
+  await assertFails(
+    aliceDb.collection("rooms").doc("room_picker").collection("trumpSecret").doc(BOB_UID).get()
+  );
+
+  // Bob (whose Joker is in trumpSecret.pickedCardIsJoker, NOT playerHands.hasJoker) CAN pass or declare Naresh Court
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_picker").update({
+      phase: "TRICK_PLAYING",
+      nareshCourt: false,
+      currentTurnSeatIndex: 0,
+      currentTurnUid: ALICE_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Alice leads TRUMP_REVEAL_CHECK with a revealed suit card and opponent Bob transitions into TRUMP_PICKER_REVEAL
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_picker").update({
+      phase: "TRUMP_REVEAL_CHECK",
+      trumpSuit: "HEARTS",
+      trumpRevealed: true,
+      revealedThisTrickByCaller: true,
+      trumpRevealerSeatIndex: 0,
+      trumpRevealChecks: {},
+      revealedPickerCard: { id: "H7", suit: "HEARTS", rank: "7", joker: false },
+      trumpPickerAutoPlayOnReturn: false,
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_picker").update({
+      phase: "TRUMP_PICKER_REVEAL",
+      trumpRevealChecks: { [BOB_UID]: true },
+      statusMessage: "Alice revealed trump: Hearts!",
+      updatedAt: pastDate(800),
+    })
+  );
+});
+
+test("TRICK_8_PICKER_AUTO_REVEAL: leading Trick 8 with reserved Joker transitions to DISQUALIFIED_FINAL_JOKER while forged outcomes fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(5000);
+
+  const batch = aliceDb.batch();
+  batch.set(aliceDb.collection("rooms").doc("room_t8_joker"), makeRoomPayload("room_t8_joker", "T8J404", ALICE_UID, 4, ts));
+  batch.set(aliceDb.collection("roomCodes").doc("T8J404"), makeRoomCodePayload("room_t8_joker", ALICE_UID, 4, ts));
+  await assertSucceeds(batch.commit());
+
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_t8_joker").update({
+      memberUids: [ALICE_UID, BOB_UID],
+      seats: [makeSeat(ALICE_UID, "Alice", 0, 0, true), makeSeat(BOB_UID, "Bob", 1, 1, true)],
+      connectionStates: { [ALICE_UID]: "ONLINE", [BOB_UID]: "ONLINE" },
+      heartbeats: { [ALICE_UID]: ts, [BOB_UID]: pastDate(2000) },
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Move to TRICK_PLAYING with Alice as turn owner, Bob as bidder with unrevealed Joker
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_t8_joker").update({
+      status: "PLAYING",
+      phase: "TRICK_PLAYING",
+      usedTrumpPicker: true,
+      trumpRevealed: false,
+      trumpSuit: "NONE",
+      bidderSeatIndex: 1,
+      bidderUid: BOB_UID,
+      currentTurnSeatIndex: 0,
+      currentTurnUid: ALICE_UID,
+      teamATricks: 4,
+      teamBTricks: 2,
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Alice finishes Trick 7 and hands lead to 0-card Bob via TRICK_8_PICKER_AUTO_REVEAL
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_t8_joker").update({
+      phase: "TRICK_8_PICKER_AUTO_REVEAL",
+      teamATricks: 4,
+      teamBTricks: 3,
+      currentTurnSeatIndex: 1,
+      currentTurnUid: BOB_UID,
+      currentTrick: [],
+      trumpRevealed: false,
+      revealedPickerCard: null,
+      trumpPickerAutoPlayOnReturn: false,
+      updatedAt: pastDate(1200),
+    })
+  );
+
+  // Bogus outcomes like BID_SUCCEEDED from TRICK_8_PICKER_AUTO_REVEAL are rejected
+  await assertFails(
+    bobDb.collection("rooms").doc("room_t8_joker").update({
+      phase: "HAND_FINISHED",
+      lastHandOutcome: "BID_SUCCEEDED",
+      updatedAt: pastDate(1100),
+    })
+  );
+
+  // Bidder Bob (or host) can finalize DISQUALIFIED_FINAL_JOKER cleanly when leading Trick 8 with reserved Joker
+  await assertSucceeds(
+    bobDb.collection("rooms").doc("room_t8_joker").update({
+      phase: "HAND_FINISHED",
+      trumpSuit: "JOKER",
+      trumpRevealed: true,
+      revealedThisTrickByCaller: false,
+      trumpRevealerSeatIndex: 1,
+      revealedPickerCard: null,
+      trumpPickerAutoPlayOnReturn: false,
+      lastHandOutcome: "DISQUALIFIED_FINAL_JOKER",
+      lastHandMessage: "Final-card Joker disqualification! Bob held only the Joker to lead Trick 8. No points awarded.",
+      statusMessage: "Final-card Joker disqualification! Bob held only the Joker to lead Trick 8. No points awarded.",
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
 

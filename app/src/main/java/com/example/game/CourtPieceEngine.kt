@@ -193,9 +193,15 @@ object CourtPieceEngine {
             hiddenTrump = TrumpOption.NONE,
             trumpRevealed = false,
             revealedThisTrickByCaller = false,
+            usedTrumpPicker = false,
+            trumpPickerCandidates = emptyList(),
+            pickedTrumpCard = null,
+            revealedPickerCard = null,
+            trumpPickerAutoPlayOnReturn = false,
             isNareshCourt = false,
             currentTrick = emptyList(),
             lastCompletedTrick = emptyList(),
+            completedTricks = emptyList(),
             lastTrickWinnerSeatIndex = null,
             teamATricks = 0,
             teamBTricks = 0,
@@ -375,6 +381,138 @@ object CourtPieceEngine {
         )
     }
 
+    fun startTrumpPickerSelection(
+        state: CourtPieceGameState,
+        seatIndex: Int
+    ): EngineResult {
+        if (state.phase != GamePhase.TRUMP_SELECTION) {
+            return EngineResult.InvalidMove("Trump selection is not active.")
+        }
+        if (seatIndex != state.highestBidderSeatIndex) {
+            return EngineResult.InvalidMove("Only the winning bidder can choose Trump Picker.")
+        }
+        val n = state.playerCount
+        val remaining = state.undealtDeck
+        if (remaining.size != n * 3) {
+            return EngineResult.InvalidMove("Invalid remaining deck count for 3-card deal.")
+        }
+
+        val otherHandsMutable = (0 until n)
+            .filter { it != seatIndex }
+            .associateWith { state.handForSeat(it).toMutableList() }
+        val bidderPickerCandidates = mutableListOf<PlayingCard>()
+
+        var cursor = 0
+        repeat(3) {
+            var seat = nextAnticlockwiseSeat(state.dealerSeatIndex, n)
+            repeat(n) {
+                val card = remaining[cursor++]
+                if (seat == seatIndex) {
+                    bidderPickerCandidates.add(card)
+                } else {
+                    otherHandsMutable.getValue(seat).add(card)
+                }
+                seat = nextAnticlockwiseSeat(seat, n)
+            }
+        }
+
+        if (bidderPickerCandidates.size != 3) {
+            return EngineResult.InvalidMove("Expected 3 second-distribution cards for Trump Picker.")
+        }
+
+        val updatedHands = buildMap<Int, List<PlayingCard>> {
+            for (s in 0 until n) {
+                if (s == seatIndex) {
+                    put(s, sortHandForDisplay(state.handForSeat(s)))
+                } else {
+                    put(s, sortHandForDisplay(otherHandsMutable.getValue(s)))
+                }
+            }
+        }
+
+        val bid = state.highestBid ?: BidLevel.FIVE
+        return EngineResult.Success(
+            state.copy(
+                phase = GamePhase.TRUMP_PICKER_SELECTION,
+                hands = updatedHands,
+                undealtDeck = emptyList(),
+                jokerHolderSeatIndex = -1,
+                currentTurnSeatIndex = seatIndex,
+                hiddenTrump = TrumpOption.NONE,
+                trumpRevealed = false,
+                revealedThisTrickByCaller = false,
+                usedTrumpPicker = true,
+                trumpPickerCandidates = bidderPickerCandidates,
+                pickedTrumpCard = null,
+                revealedPickerCard = null,
+                trumpPickerAutoPlayOnReturn = false,
+                finalBid = bid,
+                finalBidTarget = bid.value,
+                bidderSeatIndex = seatIndex,
+                statusMessage = "${seatLabel(state, seatIndex)} chose TRUMP – PICK FROM 3 CARDS. Pick 1 face-down card."
+            )
+        )
+    }
+
+    fun pickTrumpFromThreeCards(
+        state: CourtPieceGameState,
+        seatIndex: Int,
+        candidateIndex: Int
+    ): EngineResult {
+        if (state.phase != GamePhase.TRUMP_PICKER_SELECTION) {
+            return EngineResult.InvalidMove("Trump Picker selection is not active.")
+        }
+        if (seatIndex != state.bidderSeatIndex) {
+            return EngineResult.InvalidMove("Only the winning bidder can pick the hidden trump card.")
+        }
+        val candidates = state.trumpPickerCandidates
+        if (candidates.size != 3 || candidateIndex !in candidates.indices) {
+            return EngineResult.InvalidMove("Please pick one of the 3 face-down cards.")
+        }
+
+        val picked = candidates[candidateIndex]
+        val returnedToHand = candidates.filterIndexed { index, _ -> index != candidateIndex }
+        val updatedBidderHand = sortHandForDisplay(state.handForSeat(seatIndex) + returnedToHand)
+        val updatedHands = state.hands + (seatIndex to updatedBidderHand)
+
+        val chosenOption = if (picked.joker) {
+            TrumpOption.JOKER
+        } else {
+            TrumpOption.fromRaw(picked.suit)
+        }
+        if (chosenOption == TrumpOption.NONE) {
+            return EngineResult.InvalidMove("Picked card has an invalid trump suit.")
+        }
+
+        val jokerHolder = if (picked.joker) {
+            seatIndex
+        } else {
+            updatedHands.entries
+                .firstOrNull { (_, cards) -> cards.any { it.joker } }
+                ?.key ?: -1
+        }
+        if (jokerHolder == -1) {
+            return EngineResult.InvalidMove("Joker was not found after Trump Picker distribution.")
+        }
+
+        return EngineResult.Success(
+            state.copy(
+                phase = GamePhase.NARESH_COURT_DECISION,
+                hands = updatedHands,
+                jokerHolderSeatIndex = jokerHolder,
+                currentTurnSeatIndex = jokerHolder,
+                hiddenTrump = chosenOption,
+                trumpRevealed = false,
+                usedTrumpPicker = true,
+                trumpPickerCandidates = emptyList(),
+                pickedTrumpCard = picked,
+                revealedPickerCard = null,
+                trumpPickerAutoPlayOnReturn = false,
+                statusMessage = "${seatLabel(state, seatIndex)} placed 1 hidden trump card and took 2 cards. Waiting on Joker holder for Naresh Court decision."
+            )
+        )
+    }
+
     fun decideNareshCourt(
         state: CourtPieceGameState,
         seatIndex: Int,
@@ -388,8 +526,21 @@ object CourtPieceEngine {
         }
 
         val nextState = if (chooseNareshCourt) {
+            val pickedReserved = state.pickedTrumpCard
+            val updatedHands = if (state.usedTrumpPicker && pickedReserved != null && state.bidderSeatIndex in 0 until state.playerCount) {
+                val bidderHand = state.handForSeat(state.bidderSeatIndex)
+                val restored = if (bidderHand.any { it.id == pickedReserved.id }) {
+                    bidderHand
+                } else {
+                    sortHandForDisplay(bidderHand + pickedReserved)
+                }
+                state.hands + (state.bidderSeatIndex to restored)
+            } else {
+                state.hands
+            }
             state.copy(
                 phase = GamePhase.TRICK_PLAYING,
+                hands = updatedHands,
                 isNareshCourt = true,
                 finalBid = null,
                 finalBidTarget = 8,
@@ -397,6 +548,11 @@ object CourtPieceEngine {
                 hiddenTrump = TrumpOption.NONE,
                 trumpRevealed = false,
                 revealedThisTrickByCaller = false,
+                usedTrumpPicker = false,
+                trumpPickerCandidates = emptyList(),
+                pickedTrumpCard = null,
+                revealedPickerCard = null,
+                trumpPickerAutoPlayOnReturn = false,
                 currentTurnSeatIndex = seatIndex,
                 statusMessage = "${seatLabel(state, seatIndex)} declared Naresh Court (solo vs opponents)! Must lead Trick 1 with the Joker and win all 8 tricks."
             )
@@ -424,17 +580,128 @@ object CourtPieceEngine {
         return hand.any { !it.joker } && hand.none { !it.joker && it.cardSuit() == led }
     }
 
+    fun isTrumpSuitDisqualificationEligible(
+        hiddenTrump: TrumpOption,
+        isNareshCourt: Boolean
+    ): Boolean = !isNareshCourt &&
+        hiddenTrump != TrumpOption.JOKER &&
+        hiddenTrump.suit != CardSuit.NONE
+
+    fun hasOpponentPlayedTrumpSuit(
+        playedCards: List<TrickCard>,
+        revealerSeatIndex: Int,
+        trumpSuit: CardSuit
+    ): Boolean {
+        if (trumpSuit == CardSuit.NONE) return false
+        val revealerTeam = teamForSeat(revealerSeatIndex)
+        return playedCards.any { tc ->
+            teamForSeat(tc.seatIndex) != revealerTeam &&
+                !tc.card.joker &&
+                tc.card.cardSuit() == trumpSuit
+        }
+    }
+
+    fun hasOpponentHeldTrumpSuit(
+        state: CourtPieceGameState,
+        revealerSeatIndex: Int,
+        trumpSuit: CardSuit
+    ): Boolean {
+        if (trumpSuit == CardSuit.NONE) return false
+        val revealerTeam = teamForSeat(revealerSeatIndex)
+        val reservedPickerCard = state.pickedTrumpCard ?: state.revealedPickerCard
+        return (0 until state.playerCount).any { seat ->
+            teamForSeat(seat) != revealerTeam && (
+                state.handForSeat(seat).any { !it.joker && it.cardSuit() == trumpSuit } ||
+                    (state.usedTrumpPicker &&
+                        seat == state.bidderSeatIndex &&
+                        reservedPickerCard != null &&
+                        !reservedPickerCard.joker &&
+                        reservedPickerCard.cardSuit() == trumpSuit)
+                )
+        }
+    }
+
+    fun hasUnknownOpponentHands(
+        state: CourtPieceGameState,
+        revealerSeatIndex: Int
+    ): Boolean {
+        val revealerTeam = teamForSeat(revealerSeatIndex)
+        return (0 until state.playerCount).any { seat ->
+            teamForSeat(seat) != revealerTeam &&
+                state.handForSeat(seat).any { it.id.startsWith("HIDDEN_") }
+        }
+    }
+
+    fun buildTrumpRevealDisqualificationState(
+        state: CourtPieceGameState,
+        revealerSeatIndex: Int
+    ): CourtPieceGameState {
+        val bidLabel = if (state.isNareshCourt) "Naresh Court" else (state.finalBid?.label ?: "-")
+        val trumpLabel = state.hiddenTrump.label
+        val exposedPickerCard = state.revealedPickerCard ?: state.pickedTrumpCard
+        val summary = HandSummary(
+            handNumber = state.handNumber,
+            outcome = HandOutcome.DISQUALIFIED_TRUMP_REVEAL,
+            isNareshCourt = false,
+            bidLabel = bidLabel,
+            biddingTeam = teamForSeat(state.bidderSeatIndex),
+            teamATricks = state.teamATricks,
+            teamBTricks = state.teamBTricks,
+            normalPenaltyDeltaA = 0,
+            normalPenaltyDeltaB = 0,
+            courtPenaltyDeltaA = 0,
+            courtPenaltyDeltaB = 0,
+            message = "Trump Disqualification! ${seatLabel(state, revealerSeatIndex)} revealed $trumpLabel, and no opponent holds or has played any $trumpLabel cards. No points awarded."
+        )
+        return state.copy(
+            phase = GamePhase.HAND_FINISHED,
+            trumpRevealed = true,
+            revealedThisTrickByCaller = false,
+            pickedTrumpCard = null,
+            revealedPickerCard = exposedPickerCard,
+            trumpPickerAutoPlayOnReturn = false,
+            lastHandSummary = summary,
+            statusMessage = summary.message
+        )
+    }
+
     fun revealTrump(state: CourtPieceGameState, seatIndex: Int): EngineResult {
         if (!canRevealTrump(state, seatIndex)) {
             return EngineResult.InvalidMove(
                 "Trump can only be revealed on your turn when unable to follow the led suit."
             )
         }
-        val isSuitTrump = state.hiddenTrump.suit != CardSuit.NONE
+        val isSuitTrump = isTrumpSuitDisqualificationEligible(state.hiddenTrump, state.isNareshCourt)
+        if (isSuitTrump && !hasUnknownOpponentHands(state, seatIndex)) {
+            val trumpSuit = state.hiddenTrump.suit
+            // Rule 1 strict scope: completedTricks + opponents' current hands only (NEVER currentTrick)
+            val playedCards = state.completedTricks.flatten()
+            val opponentPlayed = hasOpponentPlayedTrumpSuit(playedCards, seatIndex, trumpSuit)
+            val opponentHolds = hasOpponentHeldTrumpSuit(state, seatIndex, trumpSuit)
+            if (!opponentPlayed && !opponentHolds) {
+                return EngineResult.Success(
+                    buildTrumpRevealDisqualificationState(state, seatIndex)
+                )
+            }
+        }
         val msg = if (isSuitTrump) {
             "${seatLabel(state, seatIndex)} revealed trump: ${state.hiddenTrump.label}!"
         } else {
             "${seatLabel(state, seatIndex)} revealed trump: Joker!"
+        }
+        val reservedPickerCard = state.pickedTrumpCard
+        if (state.usedTrumpPicker && reservedPickerCard != null) {
+            return EngineResult.Success(
+                state.copy(
+                    phase = GamePhase.TRUMP_PICKER_REVEAL,
+                    trumpRevealed = true,
+                    revealedThisTrickByCaller = true,
+                    pickedTrumpCard = null,
+                    revealedPickerCard = reservedPickerCard,
+                    trumpPickerAutoPlayOnReturn = false,
+                    statusMessage = msg
+                )
+            )
         }
         return EngineResult.Success(
             state.copy(
@@ -443,6 +710,53 @@ object CourtPieceEngine {
                 statusMessage = msg
             )
         )
+    }
+
+    fun completeTrumpPickerReveal(state: CourtPieceGameState): EngineResult {
+        if (state.phase != GamePhase.TRUMP_PICKER_REVEAL) {
+            return EngineResult.InvalidMove("Trump Picker reveal is not active.")
+        }
+        val card = state.revealedPickerCard
+            ?: return EngineResult.InvalidMove("No revealed Trump Picker card to return.")
+        val bidderSeat = state.bidderSeatIndex
+        if (bidderSeat !in 0 until state.playerCount) {
+            return EngineResult.InvalidMove("Invalid bidder seat for Trump Picker return.")
+        }
+
+        val currentBidderHand = state.handForSeat(bidderSeat)
+        val restoredBidderHand = if (currentBidderHand.any { it.id == card.id }) {
+            currentBidderHand
+        } else {
+            sortHandForDisplay(currentBidderHand + card)
+        }
+        val autoPlayOnReturn = state.trumpPickerAutoPlayOnReturn
+        val resumedState = state.copy(
+            phase = GamePhase.TRICK_PLAYING,
+            hands = state.hands + (bidderSeat to restoredBidderHand),
+            pickedTrumpCard = null,
+            revealedPickerCard = null,
+            trumpPickerAutoPlayOnReturn = false,
+            statusMessage = if (autoPlayOnReturn) {
+                "Trick 8 Auto-Reveal complete! Playing ${cardDisplayName(card)} for ${seatLabel(state, bidderSeat)}."
+            } else {
+                "Trump revealed: ${state.hiddenTrump.label}. ${cardDisplayName(card)} returned to ${seatLabel(state, bidderSeat)}'s hand."
+            }
+        )
+
+        if (autoPlayOnReturn) {
+            return playCard(
+                state = resumedState,
+                seatIndex = bidderSeat,
+                cardId = card.id,
+                allowForcedTrick8AutoPlay = true
+            )
+        }
+
+        val deferredEarlyFailure = checkAndApplyEarlyFailure(resumedState)
+        if (deferredEarlyFailure != null) {
+            return EngineResult.Success(deferredEarlyFailure)
+        }
+        return EngineResult.Success(resumedState)
     }
 
     fun legalCardsToPlay(state: CourtPieceGameState, seatIndex: Int): List<PlayingCard> {
@@ -459,7 +773,8 @@ object CourtPieceEngine {
     fun validateCardPlay(
         state: CourtPieceGameState,
         seatIndex: Int,
-        card: PlayingCard
+        card: PlayingCard,
+        allowForcedTrick8AutoPlay: Boolean = false
     ): String? {
         if (state.phase != GamePhase.TRICK_PLAYING) {
             return "Cards cannot be played right now."
@@ -496,9 +811,14 @@ object CourtPieceEngine {
             }
         }
 
-        // Normal hand Joker lead restriction
+        // Normal hand Joker lead restriction: Joker can NEVER be led in a non-Naresh-Court hand,
+        // including during Trump Picker's Trick 8 automatic reveal.
         if (!state.isNareshCourt && isLeading && card.joker) {
             return INVALID_JOKER_LEAD_MESSAGE
+        }
+
+        if (allowForcedTrick8AutoPlay) {
+            return null
         }
 
         // Revealer cannot play Joker on the trick where they revealed/declared trump,
@@ -534,13 +854,14 @@ object CourtPieceEngine {
     fun playCard(
         state: CourtPieceGameState,
         seatIndex: Int,
-        cardId: String
+        cardId: String,
+        allowForcedTrick8AutoPlay: Boolean = false
     ): EngineResult {
         val hand = state.handForSeat(seatIndex)
         val card = hand.firstOrNull { it.id == cardId }
             ?: return EngineResult.InvalidMove("Selected card was not found in your hand.")
 
-        val error = validateCardPlay(state, seatIndex, card)
+        val error = validateCardPlay(state, seatIndex, card, allowForcedTrick8AutoPlay)
         if (error != null) {
             return EngineResult.InvalidMove(error)
         }
@@ -572,16 +893,18 @@ object CourtPieceEngine {
         val requiredTrickCards = activeTrickSeatsCount(state)
         if (updatedTrick.size < requiredTrickCards) {
             val nextSeat = nextActiveTrickSeat(state, seatIndex)
-            return EngineResult.Success(
-                state.copy(
-                    hands = updatedHands,
-                    currentTrick = updatedTrick,
-                    trumpRevealed = updatedTrumpRevealed,
-                    revealedThisTrickByCaller = false,
-                    currentTurnSeatIndex = nextSeat,
-                    statusMessage = "${seatLabel(state, seatIndex)} played ${cardDisplayName(card)}. ${seatLabel(state, nextSeat)}'s turn."
-                )
+            val midTrickState = state.copy(
+                hands = updatedHands,
+                currentTrick = updatedTrick,
+                trumpRevealed = updatedTrumpRevealed,
+                revealedThisTrickByCaller = false,
+                currentTurnSeatIndex = nextSeat,
+                statusMessage = "${seatLabel(state, seatIndex)} played ${cardDisplayName(card)}. ${seatLabel(state, nextSeat)}'s turn."
             )
+            if (shouldAutoRevealTrick8Picker(midTrickState, nextSeat)) {
+                return EngineResult.Success(triggerTrick8TrumpPickerAutoReveal(midTrickState))
+            }
+            return EngineResult.Success(midTrickState)
         }
 
         // Trick complete -> resolve trick winner
@@ -600,6 +923,7 @@ object CourtPieceEngine {
             hands = updatedHands,
             currentTrick = emptyList(),
             lastCompletedTrick = updatedTrick,
+            completedTricks = state.completedTricks + listOf(updatedTrick),
             lastTrickWinnerSeatIndex = winnerSeat,
             trumpRevealed = updatedTrumpRevealed,
             revealedThisTrickByCaller = false,
@@ -742,49 +1066,137 @@ object CourtPieceEngine {
             .seatIndex
     }
 
+    private fun shouldAutoRevealTrick8Picker(
+        state: CourtPieceGameState,
+        turnSeat: Int
+    ): Boolean =
+        state.usedTrumpPicker &&
+            !state.isNareshCourt &&
+            !state.trumpRevealed &&
+            state.pickedTrumpCard != null &&
+            turnSeat == state.bidderSeatIndex &&
+            state.handForSeat(turnSeat).isEmpty()
+
+    private fun triggerTrick8TrumpPickerAutoReveal(state: CourtPieceGameState): CourtPieceGameState {
+        val picked = state.pickedTrumpCard ?: return state
+        val revealerSeat = state.bidderSeatIndex
+        if (!state.isNareshCourt && state.currentTrick.isEmpty() && picked.joker) {
+            return buildFinalJokerDisqualificationState(state, revealerSeat)
+        }
+        val isSuitTrump = isTrumpSuitDisqualificationEligible(state.hiddenTrump, state.isNareshCourt)
+        if (isSuitTrump && !hasUnknownOpponentHands(state, revealerSeat)) {
+            val trumpSuit = state.hiddenTrump.suit
+            // Rule 1 strict scope: completedTricks + opponents' current hands only (NEVER currentTrick)
+            val playedCards = state.completedTricks.flatten()
+            val opponentPlayed = hasOpponentPlayedTrumpSuit(playedCards, revealerSeat, trumpSuit)
+            val opponentHolds = hasOpponentHeldTrumpSuit(state, revealerSeat, trumpSuit)
+            if (!opponentPlayed && !opponentHolds) {
+                return buildTrumpRevealDisqualificationState(
+                    state = state.copy(
+                        pickedTrumpCard = null,
+                        revealedPickerCard = picked,
+                        trumpPickerAutoPlayOnReturn = false
+                    ),
+                    revealerSeatIndex = revealerSeat
+                )
+            }
+        }
+        val desc = if (picked.joker) "Joker" else "${cardDisplayName(picked)} (${state.hiddenTrump.label})"
+        return state.copy(
+            phase = GamePhase.TRUMP_PICKER_REVEAL,
+            trumpRevealed = true,
+            revealedThisTrickByCaller = false,
+            pickedTrumpCard = null,
+            revealedPickerCard = picked,
+            trumpPickerAutoPlayOnReturn = true,
+            statusMessage = "Final trick! ${seatLabel(state, revealerSeat)} automatically reveals $desc."
+        )
+    }
+
+    private fun buildFinalJokerDisqualificationState(
+        state: CourtPieceGameState,
+        leaderSeat: Int
+    ): CourtPieceGameState {
+        val wasReservedJoker = state.usedTrumpPicker &&
+            !state.isNareshCourt &&
+            !state.trumpRevealed &&
+            leaderSeat == state.bidderSeatIndex &&
+            state.pickedTrumpCard?.joker == true
+        val bidLabel = if (state.isNareshCourt) "Naresh Court" else (state.finalBid?.label ?: "-")
+        val summary = HandSummary(
+            handNumber = state.handNumber,
+            outcome = HandOutcome.DISQUALIFIED_FINAL_JOKER,
+            isNareshCourt = state.isNareshCourt,
+            bidLabel = bidLabel,
+            biddingTeam = teamForSeat(state.bidderSeatIndex),
+            teamATricks = state.teamATricks,
+            teamBTricks = state.teamBTricks,
+            normalPenaltyDeltaA = 0,
+            normalPenaltyDeltaB = 0,
+            courtPenaltyDeltaA = 0,
+            courtPenaltyDeltaB = 0,
+            message = "Final-card Joker disqualification! ${seatLabel(state, leaderSeat)} held only the Joker to lead Trick 8. No points awarded."
+        )
+        return state.copy(
+            phase = GamePhase.HAND_FINISHED,
+            currentTurnSeatIndex = leaderSeat,
+            trumpRevealed = if (wasReservedJoker) true else state.trumpRevealed,
+            revealedThisTrickByCaller = false,
+            pickedTrumpCard = if (wasReservedJoker) null else state.pickedTrumpCard,
+            revealedPickerCard = null,
+            trumpPickerAutoPlayOnReturn = false,
+            lastHandSummary = summary,
+            statusMessage = summary.message
+        )
+    }
+
     private fun advanceToNextTrickOrDisqualify(
         state: CourtPieceGameState,
         leaderSeat: Int,
         statusPrefix: String
     ): CourtPieceGameState {
-        // Section 10 (+ confirmed rule for Naresh Court):
-        // If every player has exactly 1 card remaining, it is the Joker holder's turn to lead the final trick,
-        // and the Joker is that player's only card -> immediately disqualify hand with 0 points.
+        val pickerStillHiddenForTrick8 = state.usedTrumpPicker &&
+            !state.isNareshCourt &&
+            !state.trumpRevealed &&
+            state.pickedTrumpCard != null
+
+        // Section 10 (+ confirmed rule for Naresh Court & Trump Picker reserved Joker):
+        // The Joker can NEVER be led on Trick 8 (except NC Trick 1). If every active player has
+        // 1 effective card left and the Trick 8 leader has only the Joker (in hand or reserved
+        // via Trump Picker), immediately apply Final-Card Joker Disqualification (0 points).
         val activeSeats = (0 until state.playerCount).filter { isSeatActiveInHand(state, it) }
-        val allHaveOneCard = activeSeats.isNotEmpty() && activeSeats.all { state.handForSeat(it).size == 1 }
+        val allHaveOneEffectiveCard = activeSeats.isNotEmpty() && activeSeats.all { seat ->
+            val reservedCount = if (pickerStillHiddenForTrick8 && seat == state.bidderSeatIndex) 1 else 0
+            state.handForSeat(seat).size + reservedCount == 1
+        }
         val leaderHand = state.handForSeat(leaderSeat)
-        if (allHaveOneCard && leaderHand.size == 1 && leaderHand.first().joker) {
-            val bidLabel = if (state.isNareshCourt) "Naresh Court" else (state.finalBid?.label ?: "-")
-            val summary = HandSummary(
-                handNumber = state.handNumber,
-                outcome = HandOutcome.DISQUALIFIED_FINAL_JOKER,
-                isNareshCourt = state.isNareshCourt,
-                bidLabel = bidLabel,
-                biddingTeam = teamForSeat(state.bidderSeatIndex),
-                teamATricks = state.teamATricks,
-                teamBTricks = state.teamBTricks,
-                normalPenaltyDeltaA = 0,
-                normalPenaltyDeltaB = 0,
-                courtPenaltyDeltaA = 0,
-                courtPenaltyDeltaB = 0,
-                message = "Final-card Joker disqualification! ${seatLabel(state, leaderSeat)} held only the Joker to lead Trick 8. No points awarded."
-            )
-            return state.copy(
-                phase = GamePhase.HAND_FINISHED,
-                currentTurnSeatIndex = leaderSeat,
-                lastHandSummary = summary,
-                statusMessage = summary.message
-            )
+        val leaderOnlyHandJoker = leaderHand.size == 1 && leaderHand.first().joker
+        val leaderOnlyReservedJoker = pickerStillHiddenForTrick8 &&
+            leaderSeat == state.bidderSeatIndex &&
+            leaderHand.isEmpty() &&
+            state.pickedTrumpCard?.joker == true
+
+        if (allHaveOneEffectiveCard && (leaderOnlyHandJoker || leaderOnlyReservedJoker)) {
+            return buildFinalJokerDisqualificationState(state, leaderSeat)
         }
 
-        return state.copy(
+        val nextTrickState = state.copy(
             phase = GamePhase.TRICK_PLAYING,
             currentTurnSeatIndex = leaderSeat,
+            nextTrickLeaderSeatIndex = leaderSeat,
             statusMessage = "$statusPrefix ${seatLabel(state, leaderSeat)} leads Trick ${state.totalTricksPlayed + 1}."
         )
+        if (shouldAutoRevealTrick8Picker(nextTrickState, leaderSeat)) {
+            return triggerTrick8TrumpPickerAutoReveal(nextTrickState)
+        }
+        return nextTrickState
     }
 
     private fun checkAndApplyEarlyFailure(state: CourtPieceGameState): CourtPieceGameState? {
+        // Defer early-failure termination until Trump Picker card is revealed (or Trick 8 resolves).
+        if (state.usedTrumpPicker && !state.isNareshCourt && !state.trumpRevealed) {
+            return null
+        }
         val biddingTeam = teamForSeat(state.bidderSeatIndex)
         val biddingTricks = if (biddingTeam == 0) state.teamATricks else state.teamBTricks
         val tricksRemaining = 8 - state.totalTricksPlayed

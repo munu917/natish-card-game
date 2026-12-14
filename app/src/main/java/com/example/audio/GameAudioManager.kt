@@ -78,19 +78,31 @@ class GameAudioManager(context: Context) {
     }
 
     private fun preloadSfx() {
-        try {
-            val id = soundPool.load(appContext, R.raw.sfx_illegal_move, 1)
-            if (id > 0) {
-                sfxSampleIds[GameSoundEffect.ILLEGAL_MOVE] = id
+        val rawMap = mapOf(
+            GameSoundEffect.CARD_SELECT to R.raw.sfx_card_select,
+            GameSoundEffect.CARD_PLAY to R.raw.sfx_card_play,
+            GameSoundEffect.TRICK_WIN to R.raw.sfx_trick_win,
+            GameSoundEffect.TRICK_LOSE to R.raw.sfx_trick_lose,
+            GameSoundEffect.MATCH_WIN to R.raw.sfx_match_win,
+            GameSoundEffect.MATCH_LOSE to R.raw.sfx_match_lose,
+            GameSoundEffect.TRUMP_REVEAL to R.raw.sfx_trump_reveal,
+            GameSoundEffect.ILLEGAL_MOVE to R.raw.sfx_illegal_move
+        )
+        rawMap.forEach { (effect, resId) ->
+            try {
+                val id = soundPool.load(appContext, resId, 1)
+                if (id > 0) {
+                    sfxSampleIds[effect] = id
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to preload SFX $effect", t)
             }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to preload illegal move SFX", t)
         }
     }
 
     fun updateSettings(settings: AudioSettings) {
         if (released.get()) return
-        settingsRef.set(settings.copy(sfxEnabled = false, sfxVolume = 0f))
+        settingsRef.set(settings)
         syncMusicPlaybackState()
         val track = activeBgmTrack
         if (track != null) {
@@ -117,8 +129,31 @@ class GameAudioManager(context: Context) {
     fun playSfx(effect: GameSoundEffect) {
         if (effect == GameSoundEffect.ILLEGAL_MOVE) {
             playIllegalMoveError()
+            return
         }
-        // Normal card/gameplay chimes remain unchanged (silent).
+        if (released.get()) return
+        val settings = settingsRef.get()
+        if (!settings.sfxEnabled || settings.sfxVolume <= 0.005f) return
+
+        val sampleId = sfxSampleIds[effect] ?: return
+        if (sampleId !in loadedSampleIds) return
+        val gainMultiplier = when (effect) {
+            GameSoundEffect.CARD_SELECT -> 0.42f
+            GameSoundEffect.CARD_PLAY -> 0.65f
+            GameSoundEffect.TRICK_WIN -> 0.72f
+            GameSoundEffect.TRICK_LOSE -> 0.50f
+            GameSoundEffect.TRUMP_REVEAL -> 0.78f
+            GameSoundEffect.MATCH_WIN -> 0.80f
+            GameSoundEffect.MATCH_LOSE -> 0.60f
+            GameSoundEffect.ILLEGAL_MOVE -> ILLEGAL_MOVE_VOLUME
+        }
+        val playVolume = (settings.sfxVolume.coerceIn(0f, 1f) * gainMultiplier).coerceIn(0f, 1f)
+        if (playVolume <= 0.005f) return
+        try {
+            soundPool.play(sampleId, playVolume, playVolume, 1, 0, 1.0f)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to play SFX $effect", t)
+        }
     }
 
     fun playIllegalMoveError() {

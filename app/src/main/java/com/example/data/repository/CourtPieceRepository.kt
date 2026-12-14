@@ -455,6 +455,11 @@ class CourtPieceRepository(
                 "trumpSuit" to CardSuit.NONE.name,
                 "trumpRevealed" to false,
                 "revealedThisTrickByCaller" to false,
+                "trumpRevealerSeatIndex" to -1,
+                "trumpRevealChecks" to emptyMap<String, Boolean>(),
+                "usedTrumpPicker" to false,
+                "trumpPickerAutoPlayOnReturn" to false,
+                "revealedPickerCard" to null,
                 "nareshCourt" to false,
                 "teamAScore" to 0,
                 "teamBScore" to 0,
@@ -466,6 +471,7 @@ class CourtPieceRepository(
                 "teamBTricks" to 0,
                 "currentTrick" to emptyList<Map<String, Any>>(),
                 "lastCompletedTrick" to emptyList<Map<String, Any>>(),
+                "completedTrickCards" to emptyList<Map<String, Any>>(),
                 "lastTrickWinnerSeatIndex" to -1,
                 "winningTeam" to -1,
                 "lastHandOutcome" to "",
@@ -865,19 +871,25 @@ class CourtPieceRepository(
         val batch = db.batch()
         val n = engineState.playerCount
 
-        // Compute full 8-card distribution from engineState.hands (first 5) + engineState.undealtDeck (next 3 anticlockwise)
+        // Compute full 8-card distribution and exact 3-card second distribution from engineState
         val fullHandsMutable = (0 until n).associateWith { engineState.handForSeat(it).toMutableList() }
+        val secondThreeMutable = (0 until n).associateWith { mutableListOf<PlayingCard>() }
         var cursor = 0
         repeat(3) {
             var seat = CourtPieceEngine.nextAnticlockwiseSeat(engineState.dealerSeatIndex, n)
             repeat(n) {
-                fullHandsMutable.getValue(seat).add(engineState.undealtDeck[cursor++])
+                val card = engineState.undealtDeck[cursor++]
+                fullHandsMutable.getValue(seat).add(card)
+                secondThreeMutable.getValue(seat).add(card)
                 seat = CourtPieceEngine.nextAnticlockwiseSeat(seat, n)
             }
         }
 
         val fullByUid = seats.associate { seat ->
             seat.uid to CourtPieceEngine.sortHandForDisplay(fullHandsMutable.getValue(seat.seatIndex))
+        }
+        val secondThreeByUid = seats.associate { seat ->
+            seat.uid to secondThreeMutable.getValue(seat.seatIndex).toList()
         }
 
         seats.forEach { seat ->
@@ -897,7 +909,7 @@ class CourtPieceRepository(
             )
         }
 
-        // Store full 8-card hands privately in host-only dealerPool until Step 5 dealing
+        // Store full 8-card hands & 3-card second distribution privately in host-only dealerPool
         val poolRef = roomRef.collection("dealerPool").document(hostUid)
         batch.set(
             poolRef,
@@ -905,6 +917,7 @@ class CourtPieceRepository(
                 "roomId" to roomId,
                 "hostUid" to hostUid,
                 "remainingByUid" to fullByUid.mapValues { (_, list) -> list.map { it.toMap() } },
+                "secondThreeByUid" to secondThreeByUid.mapValues { (_, list) -> list.map { it.toMap() } },
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         )
@@ -934,6 +947,11 @@ class CourtPieceRepository(
                 "trumpSuit" to CardSuit.NONE.name,
                 "trumpRevealed" to false,
                 "revealedThisTrickByCaller" to false,
+                "trumpRevealerSeatIndex" to -1,
+                "trumpRevealChecks" to emptyMap<String, Boolean>(),
+                "usedTrumpPicker" to false,
+                "trumpPickerAutoPlayOnReturn" to false,
+                "revealedPickerCard" to null,
                 "nareshCourt" to false,
                 "normalPenaltyA" to normalPenaltyA,
                 "normalPenaltyB" to normalPenaltyB,
@@ -943,6 +961,7 @@ class CourtPieceRepository(
                 "teamBTricks" to 0,
                 "currentTrick" to emptyList<Map<String, Any>>(),
                 "lastCompletedTrick" to emptyList<Map<String, Any>>(),
+                "completedTrickCards" to emptyList<Map<String, Any>>(),
                 "lastTrickWinnerSeatIndex" to -1,
                 "winningTeam" to -1,
                 "lastHandOutcome" to "",
@@ -1071,6 +1090,9 @@ class CourtPieceRepository(
                         "roomId" to roomId,
                         "callerUid" to uid,
                         "trumpOption" to option.name,
+                        "pickerCandidates" to emptyList<Map<String, Any>>(),
+                        "pickedCard" to null,
+                        "pickedCardIsJoker" to false,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -1082,7 +1104,56 @@ class CourtPieceRepository(
                         "finalBidTarget" to bid.value,
                         "trumpSuit" to CardSuit.NONE.name,
                         "trumpRevealed" to false,
+                        "usedTrumpPicker" to false,
+                        "trumpPickerAutoPlayOnReturn" to false,
+                        "revealedPickerCard" to null,
                         "statusMessage" to "Hidden trump chosen. Dealing remaining 3 cards...",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun startTrumpPickerMode(roomId: String): Result<Unit> {
+        val path = "rooms/$roomId"
+        return try {
+            val uid = requireUserId()
+            val roomRef = db.collection("rooms").document(roomId)
+
+            db.runTransaction { tx ->
+                val room = tx.get(roomRef).toObject(
+                    GameRoom::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: throw IllegalStateException("Room not found.")
+
+                if (room.phase != "TRUMP_SELECTION") {
+                    throw IllegalStateException("Trump selection is not active.")
+                }
+                if (room.bidderUid != uid) {
+                    throw IllegalStateException("Only the winning normal bidder can choose Trump Picker.")
+                }
+
+                val bid = BidLevel.fromRaw(room.highestBid) ?: BidLevel.FIVE
+                val callerName = room.seats.firstOrNull { it.uid == uid }?.displayName ?: "Bidder"
+                tx.update(
+                    roomRef,
+                    mapOf(
+                        "phase" to "DEAL_REMAINING_3",
+                        "finalBid" to bid.name,
+                        "finalBidTarget" to bid.value,
+                        "trumpSuit" to CardSuit.NONE.name,
+                        "trumpRevealed" to false,
+                        "usedTrumpPicker" to true,
+                        "trumpPickerAutoPlayOnReturn" to false,
+                        "revealedPickerCard" to null,
+                        "statusMessage" to "$callerName chose TRUMP – PICK FROM 3 CARDS. Dealing...",
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -1117,47 +1188,178 @@ class CourtPieceRepository(
             ) ?: throw IllegalStateException("Dealer pool missing for Step 5.")
 
             val batch = db.batch()
-            var jokerSeatIndex = 0
-            room.seats.forEach { seat ->
-                val full8 = pool.remainingByUid[seat.uid].orEmpty()
-                val hasJoker = full8.any { it.joker }
-                if (hasJoker) jokerSeatIndex = seat.seatIndex
+            if (room.usedTrumpPicker && room.bidderUid.isNotBlank()) {
+                val bidderUid = room.bidderUid
+                val bidderThree = pool.secondThreeByUid[bidderUid].orEmpty()
+                if (bidderThree.size != 3) {
+                    throw IllegalStateException("Trump Picker 3-card second distribution missing.")
+                }
 
-                val handRef = roomRef.collection("playerHands").document(seat.uid)
-                batch.update(
-                    handRef,
+                room.seats.forEach { seat ->
+                    if (seat.uid != bidderUid) {
+                        val full8 = pool.remainingByUid[seat.uid].orEmpty()
+                        val hasJoker = full8.any { it.joker }
+                        val handRef = roomRef.collection("playerHands").document(seat.uid)
+                        batch.update(
+                            handRef,
+                            mapOf(
+                                "cards" to full8.map { it.toMap() },
+                                "handCount" to full8.size,
+                                "hasJoker" to hasJoker,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+
+                val secretRef = roomRef.collection("trumpSecret").document(bidderUid)
+                batch.set(
+                    secretRef,
                     mapOf(
-                        "cards" to full8.map { it.toMap() },
-                        "handCount" to full8.size,
-                        "hasJoker" to hasJoker,
+                        "roomId" to roomId,
+                        "callerUid" to bidderUid,
+                        "trumpOption" to TrumpOption.NONE.name,
+                        "pickerCandidates" to bidderThree.map { it.toMap() },
+                        "pickedCard" to null,
+                        "pickedCardIsJoker" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                val updatedSeats = room.seats.map { seat ->
+                    if (seat.uid == bidderUid) seat.copy(handCount = 5) else seat.copy(handCount = 8)
+                }.map { it.toMap() }
+                val bidderName = room.seats.firstOrNull { it.uid == bidderUid }?.displayName ?: "Bidder"
+                batch.update(
+                    roomRef,
+                    mapOf(
+                        "phase" to GamePhase.TRUMP_PICKER_SELECTION.name,
+                        "seats" to updatedSeats,
+                        "currentTurnSeatIndex" to room.bidderSeatIndex,
+                        "currentTurnUid" to bidderUid,
+                        "statusMessage" to "$bidderName is picking hidden trump from 3 face-down cards...",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                var jokerSeatIndex = 0
+                room.seats.forEach { seat ->
+                    val full8 = pool.remainingByUid[seat.uid].orEmpty()
+                    val hasJoker = full8.any { it.joker }
+                    if (hasJoker) jokerSeatIndex = seat.seatIndex
+
+                    val handRef = roomRef.collection("playerHands").document(seat.uid)
+                    batch.update(
+                        handRef,
+                        mapOf(
+                            "cards" to full8.map { it.toMap() },
+                            "handCount" to full8.size,
+                            "hasJoker" to hasJoker,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                val updatedSeats = room.seats.map { it.copy(handCount = 8).toMap() }
+                batch.update(
+                    roomRef,
+                    mapOf(
+                        "phase" to "NARESH_COURT_DECISION",
+                        "seats" to updatedSeats,
+                        // Keep currentTurnUid blank during NARESH_COURT_DECISION so Joker holder identity remains secret unless declared
+                        "currentTurnSeatIndex" to jokerSeatIndex,
+                        "currentTurnUid" to "",
+                        "statusMessage" to "All 8 cards dealt. Joker holder privately deciding Naresh Court or Pass...",
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
             }
-
-            // Clear dealerPool immediately once all 8 cards are distributed privately
-            batch.update(
-                poolRef,
-                mapOf(
-                    "remainingByUid" to emptyMap<String, Any>(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-
-            val updatedSeats = room.seats.map { it.copy(handCount = 8).toMap() }
-            batch.update(
-                roomRef,
-                mapOf(
-                    "phase" to "NARESH_COURT_DECISION",
-                    "seats" to updatedSeats,
-                    // Keep currentTurnUid blank during NARESH_COURT_DECISION so Joker holder identity remains secret unless declared
-                    "currentTurnSeatIndex" to jokerSeatIndex,
-                    "currentTurnUid" to "",
-                    "statusMessage" to "All 8 cards dealt. Joker holder privately deciding Naresh Court or Pass...",
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
             batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pickTrumpFromThreeCards(roomId: String, candidateIndex: Int): Result<Unit> {
+        val path = "rooms/$roomId"
+        return try {
+            val uid = requireUserId()
+            val roomRef = db.collection("rooms").document(roomId)
+            val handRef = roomRef.collection("playerHands").document(uid)
+            val secretRef = roomRef.collection("trumpSecret").document(uid)
+
+            db.runTransaction { tx ->
+                val room = tx.get(roomRef).toObject(
+                    GameRoom::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: throw IllegalStateException("Room not found.")
+                val myHand = tx.get(handRef).toObject(
+                    PlayerHand::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: throw IllegalStateException("Private hand missing.")
+                val secret = tx.get(secretRef).toObject(
+                    TrumpSecret::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: throw IllegalStateException("Trump Picker candidates missing.")
+
+                if (room.phase != GamePhase.TRUMP_PICKER_SELECTION.name) {
+                    throw IllegalStateException("Trump Picker selection is not active.")
+                }
+                if (room.bidderUid != uid) {
+                    throw IllegalStateException("Only the winning bidder can pick hidden trump.")
+                }
+                val candidates = secret.pickerCandidates
+                if (candidates.size != 3 || candidateIndex !in candidates.indices) {
+                    throw IllegalArgumentException("Please select one of the 3 face-down cards.")
+                }
+
+                val picked = candidates[candidateIndex]
+                val kept = candidates.filterIndexed { index, _ -> index != candidateIndex }
+                val updatedCards = CourtPieceEngine.sortHandForDisplay(myHand.cards + kept)
+                val chosenOption = if (picked.joker) TrumpOption.JOKER else TrumpOption.fromRaw(picked.suit)
+                val mySeat = room.seats.firstOrNull { it.uid == uid }
+                    ?: throw IllegalStateException("Seat not found.")
+
+                val updatedSeats = room.seats.map { seat ->
+                    if (seat.uid == uid) seat.copy(handCount = updatedCards.size) else seat
+                }.map { it.toMap() }
+
+                tx.update(
+                    handRef,
+                    mapOf(
+                        "cards" to updatedCards.map { it.toMap() },
+                        "handCount" to updatedCards.size,
+                        "hasJoker" to updatedCards.any { it.joker },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    secretRef,
+                    mapOf(
+                        "trumpOption" to chosenOption.name,
+                        "pickerCandidates" to emptyList<Map<String, Any>>(),
+                        "pickedCard" to picked.toMap(),
+                        "pickedCardIsJoker" to picked.joker,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    roomRef,
+                    mapOf(
+                        "phase" to "NARESH_COURT_DECISION",
+                        "seats" to updatedSeats,
+                        // Keep currentTurnUid blank during NARESH_COURT_DECISION so Joker holder identity remains secret unless declared
+                        "currentTurnSeatIndex" to if (picked.joker) mySeat.seatIndex else room.dealerSeatIndex,
+                        "currentTurnUid" to "",
+                        "statusMessage" to "Hidden trump card placed. Joker holder privately deciding Naresh Court or Pass...",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1187,7 +1389,18 @@ class CourtPieceRepository(
                 if (room.phase != "NARESH_COURT_DECISION") {
                     throw IllegalStateException("Naresh Court decision phase is not active.")
                 }
-                if (!myHand.hasJoker) {
+
+                val isCallerSameAsPicker = room.usedTrumpPicker && room.bidderUid == uid
+                val mySecret = if (isCallerSameAsPicker) {
+                    tx.get(roomRef.collection("trumpSecret").document(uid)).toObject(
+                        TrumpSecret::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                } else {
+                    null
+                }
+                val hasJokerInPickerSecret = isCallerSameAsPicker && mySecret?.pickedCardIsJoker == true
+                if (!myHand.hasJoker && !hasJokerInPickerSecret) {
                     throw IllegalStateException("Only the Joker holder can make the Naresh Court decision.")
                 }
 
@@ -1195,24 +1408,97 @@ class CourtPieceRepository(
                     ?: throw IllegalStateException("Seat not found.")
 
                 if (chooseNareshCourt) {
-                    tx.update(
-                        roomRef,
-                        mapOf(
-                            "phase" to "TRICK_PLAYING",
-                            "nareshCourt" to true,
-                            "finalBid" to "",
-                            "finalBidTarget" to 8,
-                            "bidderSeatIndex" to mySeat.seatIndex,
-                            "bidderUid" to uid,
-                            "trumpSuit" to CardSuit.NONE.name,
-                            "trumpRevealed" to false,
-                            "revealedThisTrickByCaller" to false,
-                            "currentTurnSeatIndex" to mySeat.seatIndex,
-                            "currentTurnUid" to uid,
-                            "statusMessage" to "${mySeat.displayName} declared Naresh Court (solo vs opponents)! Must lead Trick 1 with the Joker.",
-                            "updatedAt" to FieldValue.serverTimestamp()
+                    if (isCallerSameAsPicker && mySecret?.pickedCard != null) {
+                        val restoredCard = mySecret.pickedCard
+                        val restoredCards = if (myHand.cards.any { it.id == restoredCard.id }) {
+                            myHand.cards
+                        } else {
+                            CourtPieceEngine.sortHandForDisplay(myHand.cards + restoredCard)
+                        }
+                        val updatedSeats = room.seats.map { seat ->
+                            if (seat.uid == uid) seat.copy(handCount = restoredCards.size) else seat
+                        }.map { it.toMap() }
+
+                        tx.update(
+                            handRef,
+                            mapOf(
+                                "cards" to restoredCards.map { it.toMap() },
+                                "handCount" to restoredCards.size,
+                                "hasJoker" to true,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
+                        tx.update(
+                            roomRef.collection("trumpSecret").document(uid),
+                            mapOf(
+                                "trumpOption" to TrumpOption.NONE.name,
+                                "pickedCard" to null,
+                                "pickedCardIsJoker" to false,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        tx.update(
+                            roomRef,
+                            mapOf(
+                                "phase" to "TRICK_PLAYING",
+                                "seats" to updatedSeats,
+                                "usedTrumpPicker" to false,
+                                "nareshCourt" to true,
+                                "finalBid" to "",
+                                "finalBidTarget" to 8,
+                                "bidderSeatIndex" to mySeat.seatIndex,
+                                "bidderUid" to uid,
+                                "trumpSuit" to CardSuit.NONE.name,
+                                "trumpRevealed" to false,
+                                "revealedThisTrickByCaller" to false,
+                                "currentTurnSeatIndex" to mySeat.seatIndex,
+                                "currentTurnUid" to uid,
+                                "statusMessage" to "${mySeat.displayName} declared Naresh Court (solo vs opponents)! Must lead Trick 1 with the Joker.",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else if (room.usedTrumpPicker && room.bidderUid.isNotBlank()) {
+                        // Another player with Joker declared Naresh Court while original bidder reserved a suit card.
+                        // Temporarily enter NARESH_COURT_RESTORE so original picker restores their reserved card privately.
+                        tx.update(
+                            roomRef,
+                            mapOf(
+                                "phase" to "NARESH_COURT_RESTORE",
+                                "nareshCourt" to true,
+                                "finalBid" to "",
+                                "finalBidTarget" to 8,
+                                "trumpRevealerSeatIndex" to room.bidderSeatIndex,
+                                "bidderSeatIndex" to mySeat.seatIndex,
+                                "bidderUid" to uid,
+                                "trumpSuit" to CardSuit.NONE.name,
+                                "trumpRevealed" to false,
+                                "revealedThisTrickByCaller" to false,
+                                "currentTurnSeatIndex" to mySeat.seatIndex,
+                                "currentTurnUid" to uid,
+                                "statusMessage" to "${mySeat.displayName} declared Naresh Court! Returning reserved card...",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        tx.update(
+                            roomRef,
+                            mapOf(
+                                "phase" to "TRICK_PLAYING",
+                                "nareshCourt" to true,
+                                "finalBid" to "",
+                                "finalBidTarget" to 8,
+                                "bidderSeatIndex" to mySeat.seatIndex,
+                                "bidderUid" to uid,
+                                "trumpSuit" to CardSuit.NONE.name,
+                                "trumpRevealed" to false,
+                                "revealedThisTrickByCaller" to false,
+                                "currentTurnSeatIndex" to mySeat.seatIndex,
+                                "currentTurnUid" to uid,
+                                "statusMessage" to "${mySeat.displayName} declared Naresh Court (solo vs opponents)! Must lead Trick 1 with the Joker.",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
                 } else {
                     val firstLeaderSeat = CourtPieceEngine.nextAnticlockwiseSeat(room.bidderSeatIndex, room.playerCount)
                     val firstLeaderUid = room.seats.firstOrNull { it.seatIndex == firstLeaderSeat }?.uid.orEmpty()
@@ -1229,6 +1515,86 @@ class CourtPieceRepository(
                         )
                     )
                 }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun completeNareshCourtPickerRestore(roomId: String): Result<Unit> {
+        val path = "rooms/$roomId"
+        return try {
+            val uid = requireUserId()
+            val roomRef = db.collection("rooms").document(roomId)
+
+            db.runTransaction { tx ->
+                val room = tx.get(roomRef).toObject(
+                    GameRoom::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@runTransaction
+                if (room.phase != "NARESH_COURT_RESTORE") return@runTransaction
+
+                val pickerSeatIndex = room.trumpRevealerSeatIndex
+                val pickerSeat = room.seats.firstOrNull { it.seatIndex == pickerSeatIndex } ?: return@runTransaction
+                val pickerUid = pickerSeat.uid
+                if (uid != pickerUid && uid != room.hostUid) return@runTransaction
+
+                val pickerHandRef = roomRef.collection("playerHands").document(pickerUid)
+                val restoredCards = if (uid == pickerUid) {
+                    val pickerHand = tx.get(pickerHandRef).toObject(
+                        PlayerHand::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ) ?: return@runTransaction
+                    val secretRef = roomRef.collection("trumpSecret").document(pickerUid)
+                    val secret = tx.get(secretRef).toObject(
+                        TrumpSecret::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    val card = secret?.pickedCard
+                    if (card != null && pickerHand.cards.none { it.id == card.id }) {
+                        CourtPieceEngine.sortHandForDisplay(pickerHand.cards + card)
+                    } else {
+                        pickerHand.cards
+                    }
+                } else {
+                    // Host fallback using host's dealerPool if original picker went offline (no get on pickerHandRef needed)
+                    val pool = tx.get(roomRef.collection("dealerPool").document(room.hostUid)).toObject(
+                        DealerPool::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    pool?.remainingByUid?.get(pickerUid).orEmpty()
+                }
+                if (restoredCards.isEmpty()) return@runTransaction
+
+                val updatedSeats = room.seats.map { seat ->
+                    if (seat.uid == pickerUid) seat.copy(handCount = restoredCards.size) else seat
+                }.map { it.toMap() }
+
+                tx.update(
+                    pickerHandRef,
+                    mapOf(
+                        "cards" to restoredCards.map { it.toMap() },
+                        "handCount" to restoredCards.size,
+                        "jokerInFirstFive" to restoredCards.any { it.joker },
+                        "hasJoker" to restoredCards.any { it.joker },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    roomRef,
+                    mapOf(
+                        "phase" to GamePhase.TRICK_PLAYING.name,
+                        "seats" to updatedSeats,
+                        "usedTrumpPicker" to false,
+                        "trumpRevealerSeatIndex" to -1,
+                        "statusMessage" to "${room.seats.firstOrNull { it.uid == room.bidderUid }?.displayName ?: "Joker Holder"} declared Naresh Court! Must lead Trick 1 with the Joker.",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
             }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1280,28 +1646,215 @@ class CourtPieceRepository(
                 ) ?: throw IllegalStateException("Trump secret not found.")
 
                 val hiddenOption = TrumpOption.fromRaw(secret.trumpOption)
+                val reservedPickerCard = secret.pickedCard
                 val engineState = roomToEngineState(
                     room = room,
                     mySeatIndex = mySeat.seatIndex,
                     myCards = myHand.cards,
-                    overrideHiddenTrump = hiddenOption
+                    overrideHiddenTrump = hiddenOption,
+                    overridePickedTrumpCard = reservedPickerCard
                 )
 
                 when (val result = CourtPieceEngine.revealTrump(engineState, mySeat.seatIndex)) {
                     is EngineResult.InvalidMove -> throw IllegalArgumentException(result.message)
                     is EngineResult.Success -> {
                         val next = result.state
-                        tx.update(
-                            roomRef,
+                        // Rule 1 strict scope: completedTrickCards ONLY (NEVER currentTrick)
+                        val playedCards = room.completedTrickCards
+                        val bidderTeamHoldsReservedSuit = room.usedTrumpPicker &&
+                            CourtPieceEngine.teamForSeat(room.bidderSeatIndex) != mySeat.teamIndex &&
+                            reservedPickerCard != null &&
+                            !reservedPickerCard.joker &&
+                            reservedPickerCard.cardSuit() == hiddenOption.suit
+                        val checkRequired = CourtPieceEngine.isTrumpSuitDisqualificationEligible(
+                            hiddenTrump = hiddenOption,
+                            isNareshCourt = room.nareshCourt
+                        ) && !CourtPieceEngine.hasOpponentPlayedTrumpSuit(
+                            playedCards = playedCards,
+                            revealerSeatIndex = mySeat.seatIndex,
+                            trumpSuit = hiddenOption.suit
+                        ) && !bidderTeamHoldsReservedSuit
+
+                        val updates = if (checkRequired) {
+                            mapOf(
+                                "phase" to GamePhase.TRUMP_REVEAL_CHECK.name,
+                                "trumpSuit" to hiddenOption.name,
+                                "trumpRevealed" to true,
+                                "revealedThisTrickByCaller" to true,
+                                "trumpRevealerSeatIndex" to mySeat.seatIndex,
+                                "trumpRevealChecks" to emptyMap<String, Boolean>(),
+                                "revealedPickerCard" to reservedPickerCard?.toMap(),
+                                "trumpPickerAutoPlayOnReturn" to false,
+                                "statusMessage" to "${mySeat.displayName} revealed trump: ${hiddenOption.label}! Verifying opponent hands...",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        } else if (room.usedTrumpPicker && reservedPickerCard != null) {
+                            mapOf(
+                                "phase" to GamePhase.TRUMP_PICKER_REVEAL.name,
+                                "trumpSuit" to hiddenOption.name,
+                                "trumpRevealed" to true,
+                                "revealedThisTrickByCaller" to true,
+                                "trumpRevealerSeatIndex" to mySeat.seatIndex,
+                                "trumpRevealChecks" to emptyMap<String, Boolean>(),
+                                "revealedPickerCard" to reservedPickerCard.toMap(),
+                                "trumpPickerAutoPlayOnReturn" to false,
+                                "statusMessage" to next.statusMessage,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        } else {
                             mapOf(
                                 "trumpSuit" to hiddenOption.name,
                                 "trumpRevealed" to true,
                                 "revealedThisTrickByCaller" to next.revealedThisTrickByCaller,
+                                "trumpRevealerSeatIndex" to mySeat.seatIndex,
+                                "trumpRevealChecks" to emptyMap<String, Boolean>(),
                                 "statusMessage" to next.statusMessage,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
-                        )
+                        }
+                        tx.update(roomRef, updates)
                     }
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitTrumpRevealCheck(
+        roomId: String,
+        offlineTargetUid: String? = null
+    ): Result<Unit> {
+        val path = "rooms/$roomId"
+        return try {
+            val uid = requireUserId()
+            val roomRef = db.collection("rooms").document(roomId)
+            val checkUid = offlineTargetUid ?: uid
+            val handRef = if (offlineTargetUid == null) {
+                roomRef.collection("playerHands").document(uid)
+            } else {
+                null
+            }
+            val poolRef = if (offlineTargetUid != null) {
+                roomRef.collection("dealerPool").document(uid)
+            } else {
+                null
+            }
+
+            db.runTransaction { tx ->
+                val room = tx.get(roomRef).toObject(
+                    GameRoom::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@runTransaction
+
+                if (room.phase != GamePhase.TRUMP_REVEAL_CHECK.name) {
+                    return@runTransaction
+                }
+
+                val revealedOption = TrumpOption.fromRaw(room.trumpSuit)
+                val revealerSeatIndex = room.trumpRevealerSeatIndex
+                val afterContinuePhase = if (room.usedTrumpPicker && room.revealedPickerCard != null) {
+                    GamePhase.TRUMP_PICKER_REVEAL.name
+                } else {
+                    GamePhase.TRICK_PLAYING.name
+                }
+                if (!CourtPieceEngine.isTrumpSuitDisqualificationEligible(revealedOption, room.nareshCourt) ||
+                    revealerSeatIndex !in 0 until room.playerCount
+                ) {
+                    tx.update(
+                        roomRef,
+                        mapOf(
+                            "phase" to afterContinuePhase,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    return@runTransaction
+                }
+
+                val revealerTeam = CourtPieceEngine.teamForSeat(revealerSeatIndex)
+                val checkSeat = room.seats.firstOrNull { it.uid == checkUid } ?: return@runTransaction
+                if (checkSeat.teamIndex == revealerTeam) {
+                    return@runTransaction
+                }
+
+                val hasTrumpInHand = if (offlineTargetUid != null) {
+                    if (room.hostUid != uid) return@runTransaction
+                    val pool = poolRef?.let {
+                        tx.get(it).toObject(
+                            DealerPool::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } ?: return@runTransaction
+                    val initialCards = pool.remainingByUid[checkUid].orEmpty()
+                    val playedIds = (room.completedTrickCards + room.currentTrick).map { tc -> tc.card.id }.toSet()
+                    val currentCards = initialCards.filterNot { card -> card.id in playedIds }
+                    currentCards.any { card -> !card.joker && card.cardSuit() == revealedOption.suit }
+                } else {
+                    val myHand = handRef?.let {
+                        tx.get(it).toObject(
+                            PlayerHand::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } ?: return@runTransaction
+                    myHand.cards.any { card -> !card.joker && card.cardSuit() == revealedOption.suit }
+                }
+
+                val updatedChecks = room.trumpRevealChecks + (checkUid to hasTrumpInHand)
+                // Rule 1 strict scope: completedTrickCards ONLY (NEVER currentTrick)
+                val opponentPlayedEarlier = CourtPieceEngine.hasOpponentPlayedTrumpSuit(
+                    playedCards = room.completedTrickCards,
+                    revealerSeatIndex = revealerSeatIndex,
+                    trumpSuit = revealedOption.suit
+                )
+                val bidderReservedCountsForOpponent = room.usedTrumpPicker &&
+                    room.bidderSeatIndex >= 0 &&
+                    (room.bidderSeatIndex % 2) != revealerTeam &&
+                    room.revealedPickerCard != null &&
+                    !room.revealedPickerCard.joker &&
+                    room.revealedPickerCard.cardSuit() == revealedOption.suit
+                val revealerName = room.seats.firstOrNull { it.seatIndex == revealerSeatIndex }
+                    ?.displayName
+                    ?.ifBlank { CourtPieceEngine.seatCode(revealerSeatIndex, room.playerCount) }
+                    ?: CourtPieceEngine.seatCode(revealerSeatIndex, room.playerCount)
+                val opponentSeats = room.seats.filter { it.teamIndex != revealerTeam }
+
+                if (hasTrumpInHand || opponentPlayedEarlier || bidderReservedCountsForOpponent || updatedChecks.values.any { it }) {
+                    tx.update(
+                        roomRef,
+                        mapOf(
+                            "phase" to afterContinuePhase,
+                            "trumpRevealChecks" to updatedChecks,
+                            "statusMessage" to "$revealerName revealed trump: ${revealedOption.label}!",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else if (opponentSeats.isNotEmpty() && opponentSeats.all { updatedChecks[it.uid] == false }) {
+                    val msg = "Trump Disqualification! $revealerName revealed ${revealedOption.label}, and no opponent holds or has played any ${revealedOption.label} cards. No points awarded."
+                    tx.update(
+                        roomRef,
+                        mapOf(
+                            "phase" to GamePhase.HAND_FINISHED.name,
+                            "revealedThisTrickByCaller" to false,
+                            "trumpPickerAutoPlayOnReturn" to false,
+                            "trumpRevealChecks" to updatedChecks,
+                            "lastHandOutcome" to HandOutcome.DISQUALIFIED_TRUMP_REVEAL.name,
+                            "lastHandMessage" to msg,
+                            "statusMessage" to msg,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    tx.update(
+                        roomRef,
+                        mapOf(
+                            "trumpRevealChecks" to updatedChecks,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                 }
             }.await()
             Result.success(Unit)
@@ -1339,22 +1892,36 @@ class CourtPieceRepository(
                     (room.bidderUid == uid ||
                         (card.joker && room.currentTrick.isNotEmpty() && room.currentTurnUid == uid))
 
-                val hiddenOption = if (shouldCheckSecret) {
+                val secret = if (shouldCheckSecret) {
                     val secretRef = roomRef.collection("trumpSecret").document(room.bidderUid)
-                    val secret = tx.get(secretRef).toObject(
+                    tx.get(secretRef).toObject(
                         TrumpSecret::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
-                    TrumpOption.fromRaw(secret?.trumpOption)
+                } else {
+                    null
+                }
+                val hiddenOption = if (secret != null) {
+                    TrumpOption.fromRaw(secret.trumpOption)
                 } else {
                     TrumpOption.fromRaw(room.trumpSuit)
+                }
+
+                // If another player is playing and Trump Picker is still unrevealed, supply a non-null
+                // placeholder so CourtPieceEngine suppresses early failure & final-joker disqualification
+                // without peeking at the secret card identity.
+                val reservedPickerForEngine = when {
+                    !room.usedTrumpPicker || room.nareshCourt || room.trumpRevealed -> null
+                    room.bidderUid == uid -> secret?.pickedCard
+                    else -> PlayingCard(id = "RESERVED_PICKER_PLACEHOLDER", suit = CardSuit.NONE.name, rank = "?", joker = false)
                 }
 
                 val engineState = roomToEngineState(
                     room = room,
                     mySeatIndex = mySeat.seatIndex,
                     myCards = myHand.cards,
-                    overrideHiddenTrump = hiddenOption
+                    overrideHiddenTrump = hiddenOption,
+                    overridePickedTrumpCard = reservedPickerForEngine
                 )
 
                 when (val result = CourtPieceEngine.playCard(engineState, mySeat.seatIndex, card.id)) {
@@ -1373,6 +1940,79 @@ class CourtPieceRepository(
                             room.trumpSuit
                         }
 
+                        // If engine auto-triggered Trick 8 reveal when turn arrived on 0-card selector:
+                        val engineHitTrick8Auto = room.usedTrumpPicker &&
+                            !room.nareshCourt &&
+                            !room.trumpRevealed &&
+                            (next.phase == GamePhase.TRUMP_PICKER_REVEAL ||
+                                (next.phase == GamePhase.HAND_FINISHED &&
+                                    next.lastHandSummary?.outcome == HandOutcome.DISQUALIFIED_TRUMP_REVEAL))
+
+                        val finalUpdates = mutableMapOf<String, Any?>(
+                            "phase" to next.phase.name,
+                            "seats" to updatedSeats,
+                            "currentTurnSeatIndex" to next.currentTurnSeatIndex,
+                            "currentTurnUid" to nextTurnUid,
+                            "nextTrickLeaderSeatIndex" to next.nextTrickLeaderSeatIndex,
+                            "trumpSuit" to publishedTrumpSuit,
+                            "trumpRevealed" to next.trumpRevealed,
+                            "revealedThisTrickByCaller" to next.revealedThisTrickByCaller,
+                            "revealedPickerCard" to next.revealedPickerCard?.toMap(),
+                            "trumpPickerAutoPlayOnReturn" to next.trumpPickerAutoPlayOnReturn,
+                            "teamATricks" to next.teamATricks,
+                            "teamBTricks" to next.teamBTricks,
+                            "currentTrick" to next.currentTrick.map { it.toMap() },
+                            "lastCompletedTrick" to next.lastCompletedTrick.map { it.toMap() },
+                            "completedTrickCards" to next.completedTricks.flatten().map { it.toMap() },
+                            "lastTrickWinnerSeatIndex" to (next.lastTrickWinnerSeatIndex ?: -1),
+                            "normalPenaltyA" to next.normalPenaltyA,
+                            "normalPenaltyB" to next.normalPenaltyB,
+                            "courtPenaltyA" to next.courtPenaltyA,
+                            "courtPenaltyB" to next.courtPenaltyB,
+                            "winningTeam" to (next.winningTeam ?: -1),
+                            "lastHandOutcome" to (next.lastHandSummary?.outcome?.name ?: room.lastHandOutcome),
+                            "lastHandMessage" to (next.lastHandSummary?.message ?: room.lastHandMessage),
+                            "statusMessage" to next.statusMessage,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+
+                        if (engineHitTrick8Auto) {
+                            if (room.bidderUid == uid && secret?.pickedCard != null) {
+                                // Selector themselves played card 7 and led Trick 8 with 0 cards left.
+                                val picked = secret.pickedCard
+                                val isSuitTrump = CourtPieceEngine.isTrumpSuitDisqualificationEligible(hiddenOption, false)
+                                val playedEarlier = CourtPieceEngine.hasOpponentPlayedTrumpSuit(
+                                    playedCards = next.completedTricks.flatten(),
+                                    revealerSeatIndex = room.bidderSeatIndex,
+                                    trumpSuit = hiddenOption.suit
+                                )
+                                finalUpdates["revealedPickerCard"] = picked.toMap()
+                                finalUpdates["trumpPickerAutoPlayOnReturn"] = true
+                                finalUpdates["trumpSuit"] = hiddenOption.name
+                                finalUpdates["trumpRevealed"] = true
+                                finalUpdates["revealedThisTrickByCaller"] = false
+                                finalUpdates["trumpRevealerSeatIndex"] = room.bidderSeatIndex
+                                if (isSuitTrump && !playedEarlier) {
+                                    // Verify online opponent hands before concluding Rule 1!
+                                    finalUpdates["phase"] = GamePhase.TRUMP_REVEAL_CHECK.name
+                                    finalUpdates["trumpRevealChecks"] = emptyMap<String, Boolean>()
+                                    finalUpdates["lastHandOutcome"] = ""
+                                    finalUpdates["lastHandMessage"] = ""
+                                    finalUpdates["statusMessage"] = "Final trick! Revealing ${picked.rank}${picked.cardSuit().symbol} and checking opponent hands..."
+                                } else {
+                                    finalUpdates["phase"] = GamePhase.TRUMP_PICKER_REVEAL.name
+                                }
+                            } else {
+                                // Another player ended Turn 7 or played Trick 8 leading up to 0-card selector -> defer reading secret to Trick 8 auto-reveal phase!
+                                finalUpdates["phase"] = "TRICK_8_PICKER_AUTO_REVEAL"
+                                finalUpdates["trumpRevealed"] = false
+                                finalUpdates["revealedThisTrickByCaller"] = false
+                                finalUpdates["lastHandOutcome"] = ""
+                                finalUpdates["lastHandMessage"] = ""
+                                finalUpdates["statusMessage"] = "Final trick! Waiting to auto-reveal hidden trump card..."
+                            }
+                        }
+
                         tx.update(
                             handRef,
                             mapOf(
@@ -1382,6 +2022,175 @@ class CourtPieceRepository(
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
+                        tx.update(roomRef, finalUpdates)
+                    }
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun triggerTrick8PickerAutoReveal(roomId: String): Result<Unit> {
+        val path = "rooms/$roomId"
+        return try {
+            val uid = requireUserId()
+            val roomRef = db.collection("rooms").document(roomId)
+
+            db.runTransaction { tx ->
+                val room = tx.get(roomRef).toObject(
+                    GameRoom::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@runTransaction
+                if (room.phase != "TRICK_8_PICKER_AUTO_REVEAL") return@runTransaction
+                if (uid != room.bidderUid && uid != room.hostUid) return@runTransaction
+
+                val secret = tx.get(roomRef.collection("trumpSecret").document(room.bidderUid)).toObject(
+                    TrumpSecret::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@runTransaction
+                val picked = secret.pickedCard ?: return@runTransaction
+                val hiddenOption = TrumpOption.fromRaw(secret.trumpOption)
+                val isSuitTrump = CourtPieceEngine.isTrumpSuitDisqualificationEligible(hiddenOption, room.nareshCourt)
+                // Rule 1 strict scope: completedTrickCards ONLY (NEVER currentTrick)
+                val opponentPlayedEarlier = isSuitTrump && CourtPieceEngine.hasOpponentPlayedTrumpSuit(
+                    playedCards = room.completedTrickCards,
+                    revealerSeatIndex = room.bidderSeatIndex,
+                    trumpSuit = hiddenOption.suit
+                )
+                val bidderName = room.seats.firstOrNull { it.uid == room.bidderUid }?.displayName ?: "Bidder"
+
+                if (!room.nareshCourt && room.currentTrick.isEmpty() && picked.joker) {
+                    val msg = "Final-card Joker disqualification! $bidderName held only the Joker to lead Trick 8. No points awarded."
+                    tx.update(
+                        roomRef,
+                        mapOf(
+                            "phase" to GamePhase.HAND_FINISHED.name,
+                            "trumpSuit" to TrumpOption.JOKER.name,
+                            "trumpRevealed" to true,
+                            "revealedThisTrickByCaller" to false,
+                            "trumpRevealerSeatIndex" to room.bidderSeatIndex,
+                            "revealedPickerCard" to null,
+                            "trumpPickerAutoPlayOnReturn" to false,
+                            "lastHandOutcome" to HandOutcome.DISQUALIFIED_FINAL_JOKER.name,
+                            "lastHandMessage" to msg,
+                            "statusMessage" to msg,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else if (isSuitTrump && !opponentPlayedEarlier) {
+                    tx.update(
+                        roomRef,
+                        mapOf(
+                            "phase" to GamePhase.TRUMP_REVEAL_CHECK.name,
+                            "trumpSuit" to hiddenOption.name,
+                            "trumpRevealed" to true,
+                            "revealedThisTrickByCaller" to false,
+                            "trumpRevealerSeatIndex" to room.bidderSeatIndex,
+                            "trumpRevealChecks" to emptyMap<String, Boolean>(),
+                            "revealedPickerCard" to picked.toMap(),
+                            "trumpPickerAutoPlayOnReturn" to true,
+                            "statusMessage" to "Final trick! $bidderName revealed ${hiddenOption.label}. Verifying opponent hands...",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    val cardLabel = if (picked.joker) "Joker" else "${picked.rank}${picked.cardSuit().symbol} (${hiddenOption.label})"
+                    tx.update(
+                        roomRef,
+                        mapOf(
+                            "phase" to GamePhase.TRUMP_PICKER_REVEAL.name,
+                            "trumpSuit" to hiddenOption.name,
+                            "trumpRevealed" to true,
+                            "revealedThisTrickByCaller" to false,
+                            "trumpRevealerSeatIndex" to room.bidderSeatIndex,
+                            "revealedPickerCard" to picked.toMap(),
+                            "trumpPickerAutoPlayOnReturn" to true,
+                            "statusMessage" to "Final trick! $bidderName automatically reveals $cardLabel.",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun completeTrumpPickerReveal(roomId: String): Result<Unit> {
+        val path = "rooms/$roomId"
+        return try {
+            val uid = requireUserId()
+            val roomRef = db.collection("rooms").document(roomId)
+
+            db.runTransaction { tx ->
+                val room = tx.get(roomRef).toObject(
+                    GameRoom::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@runTransaction
+                if (room.phase != GamePhase.TRUMP_PICKER_REVEAL.name) return@runTransaction
+                if (uid != room.bidderUid && uid != room.hostUid) return@runTransaction
+
+                val card = room.revealedPickerCard ?: return@runTransaction
+                val bidderUid = room.bidderUid
+                val bidderSeatIndex = room.bidderSeatIndex
+                if (uid != bidderUid && !(uid == room.hostUid && room.trumpPickerAutoPlayOnReturn)) {
+                    return@runTransaction
+                }
+
+                val bidderHandRef = roomRef.collection("playerHands").document(bidderUid)
+                val currentBidderCards = if (uid == bidderUid) {
+                    val bidderHand = tx.get(bidderHandRef).toObject(
+                        PlayerHand::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ) ?: return@runTransaction
+                    bidderHand.cards
+                } else {
+                    // On Trick 8 auto-play fallback by host, bidder has 0 cards remaining
+                    emptyList()
+                }
+
+                val hiddenOption = TrumpOption.fromRaw(room.trumpSuit)
+                val engineState = roomToEngineState(
+                    room = room,
+                    mySeatIndex = bidderSeatIndex,
+                    myCards = currentBidderCards,
+                    overrideHiddenTrump = hiddenOption
+                ).copy(
+                    phase = GamePhase.TRUMP_PICKER_REVEAL,
+                    revealedPickerCard = card,
+                    trumpPickerAutoPlayOnReturn = room.trumpPickerAutoPlayOnReturn
+                )
+
+                when (val result = CourtPieceEngine.completeTrumpPickerReveal(engineState)) {
+                    is EngineResult.InvalidMove -> throw IllegalArgumentException(result.message)
+                    is EngineResult.Success -> {
+                        val next = result.state
+                        val updatedBidderCards = next.handForSeat(bidderSeatIndex)
+                        val updatedSeats = room.seats.map { seat ->
+                            if (seat.uid == bidderUid) seat.copy(handCount = updatedBidderCards.size) else seat
+                        }.map { it.toMap() }
+                        val nextTurnUid = room.seats.firstOrNull { it.seatIndex == next.currentTurnSeatIndex }?.uid.orEmpty()
+
+                        if (uid == bidderUid) {
+                            tx.update(
+                                bidderHandRef,
+                                mapOf(
+                                    "cards" to updatedBidderCards.map { it.toMap() },
+                                    "handCount" to updatedBidderCards.size,
+                                    "hasJoker" to updatedBidderCards.any { it.joker },
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
                         tx.update(
                             roomRef,
                             mapOf(
@@ -1390,13 +2199,14 @@ class CourtPieceRepository(
                                 "currentTurnSeatIndex" to next.currentTurnSeatIndex,
                                 "currentTurnUid" to nextTurnUid,
                                 "nextTrickLeaderSeatIndex" to next.nextTrickLeaderSeatIndex,
-                                "trumpSuit" to publishedTrumpSuit,
-                                "trumpRevealed" to next.trumpRevealed,
                                 "revealedThisTrickByCaller" to next.revealedThisTrickByCaller,
+                                "revealedPickerCard" to null,
+                                "trumpPickerAutoPlayOnReturn" to false,
                                 "teamATricks" to next.teamATricks,
                                 "teamBTricks" to next.teamBTricks,
                                 "currentTrick" to next.currentTrick.map { it.toMap() },
                                 "lastCompletedTrick" to next.lastCompletedTrick.map { it.toMap() },
+                                "completedTrickCards" to next.completedTricks.flatten().map { it.toMap() },
                                 "lastTrickWinnerSeatIndex" to (next.lastTrickWinnerSeatIndex ?: -1),
                                 "normalPenaltyA" to next.normalPenaltyA,
                                 "normalPenaltyB" to next.normalPenaltyB,
@@ -1437,6 +2247,11 @@ class CourtPieceRepository(
                     PlayerHand::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 ) ?: return@runTransaction
+
+                // Reserved Trump Picker card transitions through TRICK_8_PICKER_AUTO_REVEAL for the bidder
+                if (room.usedTrumpPicker && !room.trumpRevealed && room.bidderUid == uid) {
+                    return@runTransaction
+                }
 
                 if (room.phase != "TRICK_PLAYING" ||
                     room.currentTurnUid != uid ||
@@ -1485,7 +2300,17 @@ class CourtPieceRepository(
                 val mySeat = room.seats.firstOrNull { it.uid == uid }
                     ?: throw IllegalStateException("Seat not found.")
 
-                val engineState = roomToEngineState(room, mySeat.seatIndex, emptyList())
+                val reservedPlaceholder = if (room.usedTrumpPicker && !room.nareshCourt && !room.trumpRevealed) {
+                    PlayingCard(id = "RESERVED_PICKER_PLACEHOLDER", suit = CardSuit.NONE.name, rank = "?", joker = false)
+                } else {
+                    null
+                }
+                val engineState = roomToEngineState(
+                    room = room,
+                    mySeatIndex = mySeat.seatIndex,
+                    myCards = emptyList(),
+                    overridePickedTrumpCard = reservedPlaceholder
+                )
                 when (val result = CourtPieceEngine.submitMidHandBid(engineState, mySeat.seatIndex, raisedBid)) {
                     is EngineResult.InvalidMove -> throw IllegalArgumentException(result.message)
                     is EngineResult.Success -> {
@@ -1671,7 +2496,8 @@ class CourtPieceRepository(
         room: GameRoom,
         mySeatIndex: Int,
         myCards: List<PlayingCard>,
-        overrideHiddenTrump: TrumpOption? = null
+        overrideHiddenTrump: TrumpOption? = null,
+        overridePickedTrumpCard: PlayingCard? = null
     ): CourtPieceGameState {
         val handsMap = room.seats.associate { seat ->
             if (seat.seatIndex == mySeatIndex) {
@@ -1703,9 +2529,18 @@ class CourtPieceRepository(
             hiddenTrump = trump,
             trumpRevealed = room.trumpRevealed,
             revealedThisTrickByCaller = room.revealedThisTrickByCaller,
+            usedTrumpPicker = room.usedTrumpPicker,
+            pickedTrumpCard = overridePickedTrumpCard,
+            revealedPickerCard = room.revealedPickerCard,
+            trumpPickerAutoPlayOnReturn = room.trumpPickerAutoPlayOnReturn,
             isNareshCourt = room.nareshCourt,
             currentTrick = room.currentTrick,
             lastCompletedTrick = room.lastCompletedTrick,
+            completedTricks = if (room.completedTrickCards.isNotEmpty()) {
+                listOf(room.completedTrickCards)
+            } else {
+                emptyList()
+            },
             lastTrickWinnerSeatIndex = room.lastTrickWinnerSeatIndex.takeIf { it >= 0 },
             teamATricks = room.teamATricks,
             teamBTricks = room.teamBTricks,

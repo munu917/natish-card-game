@@ -76,6 +76,8 @@ import com.example.data.model.GameRoom
 import com.example.data.model.RoomSeat
 import com.example.data.model.UiState
 import com.example.data.model.VoiceStream
+import com.example.ui.components.LuxuryOvalCardTable
+import com.example.ui.components.PalaceCardRoomBackground
 import com.example.ui.components.RoyalAvatarBadge
 import com.example.ui.components.SeatVoiceIndicator
 import com.example.ui.components.VoiceChatControlPill
@@ -84,9 +86,8 @@ import com.example.ui.theme.EmeraldAbyss
 import com.example.ui.theme.EmeraldBorder
 import com.example.ui.theme.EmeraldCardSurface
 import com.example.ui.theme.EmeraldDeep
-import com.example.ui.theme.EmeraldFelt
-import com.example.ui.theme.EmeraldFeltBright
 import com.example.ui.theme.GoldChampagne
+import com.example.ui.theme.GoldHighlight
 import com.example.ui.theme.GoldRoyal
 import com.example.ui.theme.MutedSage
 import com.example.ui.theme.StatusOffline
@@ -149,12 +150,17 @@ fun WaitingRoomScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { innerPadding ->
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Brush.horizontalGradient(listOf(EmeraldAbyss, EmeraldDeep, EmeraldAbyss)))
-                .padding(innerPadding),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
+            PalaceCardRoomBackground(dimmedForMenus = true)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.Center
+            ) {
             when (val state = roomState) {
                 is UiState.Loading -> {
                     CircularProgressIndicator(color = GoldRoyal)
@@ -238,6 +244,7 @@ fun WaitingRoomScreen(
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -332,8 +339,8 @@ private fun WaitingRoomLandscapeContent(
                 // Private Room Code Card
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = EmeraldCardSurface,
-                    border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.6f)),
+                    color = EmeraldDeep.copy(alpha = 0.92f),
+                    border = BorderStroke(1.2.dp, GoldRoyal.copy(alpha = 0.65f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -408,8 +415,8 @@ private fun WaitingRoomLandscapeContent(
                 // Team Legend
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = EmeraldCardSurface.copy(alpha = 0.7f),
-                    border = BorderStroke(1.dp, EmeraldBorder),
+                    color = EmeraldDeep.copy(alpha = 0.90f),
+                    border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -509,7 +516,7 @@ private fun WaitingRoomLandscapeContent(
         // Right Arena: Wide Landscape 4P/6P Anticlockwise Seat Ring
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = EmeraldDeep,
+            color = EmeraldDeep.copy(alpha = 0.60f),
             border = BorderStroke(1.5.dp, GoldRoyal.copy(alpha = 0.55f)),
             modifier = Modifier
                 .weight(0.62f)
@@ -541,13 +548,15 @@ private fun LandscapeAnticlockwiseSeatRing(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(EmeraldFeltBright, EmeraldFelt, EmeraldDeep)
-                )
-            )
             .padding(10.dp)
     ) {
+        LuxuryOvalCardTable(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            showAnticlockwiseRing = false,
+            showCenterWatermark = false
+        )
         val wPx = constraints.maxWidth.toFloat()
         val hPx = constraints.maxHeight.toFloat()
         val centerX = wPx / 2f
@@ -659,8 +668,8 @@ private fun SeatSlotCard(
     if (seat == null) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = EmeraldAbyss.copy(alpha = 0.58f),
-            border = BorderStroke(1.dp, teamColor.copy(alpha = 0.45f)),
+            color = EmeraldDeep.copy(alpha = 0.82f),
+            border = BorderStroke(1.dp, teamColor.copy(alpha = 0.55f)),
             modifier = Modifier
                 .fillMaxSize()
                 .clip(RoundedCornerShape(12.dp))
@@ -689,15 +698,16 @@ private fun SeatSlotCard(
         val isTalkingHighlight = micEnabled && speaking && !isLocallyMuted
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = EmeraldCardSurface,
+            color = EmeraldCardSurface.copy(alpha = 0.95f),
             border = BorderStroke(
                 width = when {
                     isTalkingHighlight -> 2.dp
                     isYou -> 2.dp
-                    else -> 1.dp
+                    else -> 1.2.dp
                 },
-                color = if (isTalkingHighlight) StatusOnline else teamColor
+                color = if (isTalkingHighlight) StatusOnline else if (isYou) GoldHighlight else teamColor
             ),
+            shadowElevation = 6.dp,
             modifier = Modifier.fillMaxSize()
         ) {
             Column(

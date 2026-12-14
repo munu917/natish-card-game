@@ -1,11 +1,23 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -24,13 +36,14 @@ import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.WorkspacePremium
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -43,20 +56,39 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import com.example.audio.AudioSettings
-import kotlin.math.roundToInt
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
-import com.example.data.model.CardSuit
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.example.R
+import com.example.audio.AudioSettings
 import com.example.data.model.RoomSeat
 import com.example.game.BidLevel
 import com.example.game.CourtPieceEngine
@@ -64,21 +96,69 @@ import com.example.game.CourtPieceGameState
 import com.example.game.GamePhase
 import com.example.game.HandOutcome
 import com.example.game.TrumpOption
+import com.example.ui.components.PlayingCardBack
+import com.example.ui.components.PlayingCardFront
 import com.example.ui.components.RoyalAvatarBadge
 import com.example.ui.theme.CreamText
 import com.example.ui.theme.EmeraldAbyss
-import com.example.ui.theme.EmeraldBorder
 import com.example.ui.theme.EmeraldCardSurface
 import com.example.ui.theme.EmeraldDeep
-import com.example.ui.theme.EmeraldFelt
 import com.example.ui.theme.GoldChampagne
+import com.example.ui.theme.GoldHighlight
 import com.example.ui.theme.GoldRoyal
 import com.example.ui.theme.MutedSage
 import com.example.ui.theme.StatusOffline
 import com.example.ui.theme.StatusOnline
-import com.example.ui.theme.SuitCrimson
 import com.example.ui.theme.TeamAGold
 import com.example.ui.theme.TeamBSilver
+import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+
+@Composable
+private fun CompactLowDimDialog(
+    onDismissRequest: () -> Unit,
+    dimAmount: Float = 0.18f,
+    bottomReservePadding: Dp = 90.dp,
+    content: @Composable () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val dialogView = LocalView.current
+        SideEffect {
+            val window = (dialogView.parent as? DialogWindowProvider)?.window
+            if (window != null) {
+                window.setDimAmount(dimAmount)
+                val controller = WindowCompat.getInsetsController(window, dialogView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(bottom = bottomReservePadding),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = true,
+                enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)),
+                exit = fadeOut(tween(100))
+            ) {
+                content()
+            }
+        }
+    }
+}
 
 @Composable
 fun AuctionFloatingBar(
@@ -96,40 +176,51 @@ fun AuctionFloatingBar(
         "High: ${bid.label} ($bidderName)"
     } ?: "Opening Bid"
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = EmeraldAbyss.copy(alpha = 0.94f),
-        border = BorderStroke(1.5.dp, if (isMyTurn) GoldChampagne else GoldRoyal.copy(alpha = 0.45f)),
-        shadowElevation = 10.dp,
+    Column(
         modifier = modifier
-            .widthIn(max = 520.dp)
-            .testTag("auction_floating_bar")
+            .widthIn(max = 480.dp)
+            .testTag("auction_floating_bar"),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        // Crowned Gold Pill Header (inspired by luxury card-room modal headers)
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = EmeraldCardSurface,
+            border = BorderStroke(1.5.dp, GoldChampagne),
+            shadowElevation = 8.dp
         ) {
             Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = Icons.Filled.Gavel,
                     contentDescription = "Normal auction",
-                    tint = GoldRoyal,
-                    modifier = Modifier.size(16.dp)
+                    tint = GoldHighlight,
+                    modifier = Modifier.size(15.dp)
                 )
                 Text(
-                    text = if (isMyTurn) "YOUR AUCTION TURN • $highestText" else highestText,
+                    text = if (isMyTurn) "YOUR AUCTION · $highestText" else highestText,
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (isMyTurn) GoldChampagne else CreamText,
-                    fontWeight = FontWeight.Bold
+                    color = GoldHighlight,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+        }
 
-            if (isMyTurn) {
+        if (isMyTurn) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = EmeraldDeep.copy(alpha = 0.96f),
+                border = BorderStroke(1.5.dp, GoldRoyal),
+                shadowElevation = 12.dp
+            ) {
                 Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -139,12 +230,14 @@ fun AuctionFloatingBar(
                             onClick = { onSubmitBid(level) },
                             enabled = enabled,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (level == BidLevel.COURT) GoldChampagne else GoldRoyal,
+                                containerColor = if (level == BidLevel.COURT) GoldHighlight else GoldRoyal,
                                 contentColor = EmeraldAbyss,
-                                disabledContainerColor = EmeraldCardSurface,
-                                disabledContentColor = MutedSage.copy(alpha = 0.4f)
+                                disabledContainerColor = EmeraldCardSurface.copy(alpha = 0.55f),
+                                disabledContentColor = MutedSage.copy(alpha = 0.35f)
                             ),
-                            shape = RoundedCornerShape(10.dp),
+                            border = if (enabled) BorderStroke(1.dp, GoldHighlight) else null,
+                            shape = RoundedCornerShape(11.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("bid_button_${level.name.lowercase()}")
@@ -160,14 +253,18 @@ fun AuctionFloatingBar(
                     OutlinedButton(
                         onClick = { onSubmitBid(null) },
                         enabled = !isActionLoading,
-                        border = BorderStroke(1.dp, EmeraldBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CreamText),
-                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = EmeraldCardSurface.copy(alpha = 0.7f),
+                            contentColor = CreamText
+                        ),
+                        shape = RoundedCornerShape(11.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("bid_pass_button")
                     ) {
-                        Text("Pass", fontWeight = FontWeight.SemiBold)
+                        Text("Pass", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -180,53 +277,59 @@ fun TrumpSelectionModal(
     gameState: CourtPieceGameState,
     mySeatIndex: Int,
     isActionLoading: Boolean,
-    onSelectTrump: (TrumpOption) -> Unit
+    onSelectTrump: (TrumpOption) -> Unit,
+    onSelectTrumpPicker: (() -> Unit)? = null
 ) {
     val jokerEligible = gameState.jokerInFirstFiveSeatIndex == mySeatIndex
     val bidLabel = gameState.highestBid?.label ?: "Bid"
 
-    Dialog(onDismissRequest = {}) {
+    CompactLowDimDialog(
+        onDismissRequest = {},
+        dimAmount = 0.18f,
+        bottomReservePadding = 96.dp
+    ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = EmeraldDeep,
-            border = BorderStroke(1.5.dp, GoldRoyal),
-            shadowElevation = 16.dp,
+            shape = RoundedCornerShape(18.dp),
+            color = EmeraldDeep.copy(alpha = 0.96f),
+            border = BorderStroke(1.6.dp, GoldRoyal),
+            shadowElevation = 14.dp,
             modifier = Modifier
-                .widthIn(min = 340.dp, max = 460.dp)
+                .widthIn(min = 310.dp, max = 420.dp)
                 .testTag("trump_selection_modal")
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Lock,
                         contentDescription = "Hidden trump",
-                        tint = GoldChampagne
+                        tint = GoldChampagne,
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "Select Hidden Trump ($bidLabel)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = GoldChampagne,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = GoldHighlight,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
                 Text(
-                    text = "Only you see this trump until any eligible player reveals it when void in a led suit. Next, 3 more cards will be dealt.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MutedSage,
+                    text = "Only you see this trump until any player reveals when void.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CreamText.copy(alpha = 0.85f),
                     textAlign = TextAlign.Center
                 )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(
                         TrumpOption.SPADES,
@@ -242,22 +345,24 @@ fun TrumpSelectionModal(
                                 containerColor = EmeraldCardSurface,
                                 contentColor = if (isRed) Color(0xFFFF7B7B) else GoldChampagne
                             ),
-                            border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.7f)),
-                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.2.dp, GoldRoyal.copy(alpha = 0.8f)),
+                            shape = RoundedCornerShape(11.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 56.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("trump_option_${option.name.lowercase()}")
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = option.suit.symbol,
-                                    fontSize = 20.sp,
+                                    fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = option.label,
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
                                     maxLines = 1
                                 )
                             }
@@ -273,7 +378,8 @@ fun TrumpSelectionModal(
                             containerColor = GoldRoyal,
                             contentColor = EmeraldAbyss
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(11.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -282,21 +388,271 @@ fun TrumpSelectionModal(
                         Icon(
                             imageVector = Icons.Filled.WorkspacePremium,
                             contentDescription = "Joker trump",
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Joker Trump (Eligible — in First 5)",
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
-                } else {
-                    Text(
-                        text = "Joker trump disabled (Joker was not in your initial 5 cards).",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MutedSage.copy(alpha = 0.8f),
-                        textAlign = TextAlign.Center
+                }
+
+                if (onSelectTrumpPicker != null) {
+                    HorizontalDivider(color = GoldRoyal.copy(alpha = 0.25f))
+                    OutlinedButton(
+                        onClick = onSelectTrumpPicker,
+                        enabled = !isActionLoading,
+                        border = BorderStroke(1.2.dp, GoldChampagne.copy(alpha = 0.9f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = EmeraldCardSurface.copy(alpha = 0.9f),
+                            contentColor = GoldChampagne
+                        ),
+                        shape = RoundedCornerShape(11.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("trump_picker_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Style,
+                            contentDescription = "Trump Pick from 3 Cards",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.trump_picker_button),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TrumpPickerSelectionOverlay(
+    gameState: CourtPieceGameState,
+    mySeatIndex: Int,
+    isActionLoading: Boolean,
+    onPickCandidate: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isSelector = gameState.bidderSeatIndex == mySeatIndex
+    val bidderName = gameState.seats
+        .firstOrNull { it.seatIndex == gameState.bidderSeatIndex }
+        ?.displayName
+        ?.ifBlank { CourtPieceEngine.seatCode(gameState.bidderSeatIndex, gameState.playerCount) }
+        ?: CourtPieceEngine.seatCode(gameState.bidderSeatIndex, gameState.playerCount)
+
+    if (!isSelector) {
+        Column(
+            modifier = modifier.testTag("trump_picker_waiting_overlay"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                (-1..1).forEach { slotOffset ->
+                    PlayingCardBack(
+                        width = 44.dp,
+                        height = 64.dp,
+                        modifier = Modifier.graphicsLayer {
+                            rotationZ = slotOffset * 7f
+                        }
                     )
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = EmeraldDeep.copy(alpha = 0.92f),
+                border = BorderStroke(1.2.dp, GoldRoyal.copy(alpha = 0.8f)),
+                shadowElevation = 8.dp
+            ) {
+                Text(
+                    text = stringResource(R.string.trump_picker_waiting, bidderName),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = GoldChampagne,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
+        }
+        return
+    }
+
+    val density = LocalDensity.current
+    var pickedIndex by remember(
+        gameState.handNumber,
+        gameState.redealCount,
+        gameState.trumpPickerCandidates
+    ) {
+        mutableIntStateOf(-1)
+    }
+    var hasSubmitted by remember(
+        gameState.handNumber,
+        gameState.redealCount,
+        gameState.trumpPickerCandidates
+    ) {
+        mutableStateOf(false)
+    }
+
+    val dealProgress = remember(gameState.handNumber, gameState.redealCount) { Animatable(0f) }
+    val flipProgress = remember(gameState.handNumber, gameState.redealCount) { Animatable(0f) }
+    val glideProgress = remember(gameState.handNumber, gameState.redealCount) { Animatable(0f) }
+
+    LaunchedEffect(gameState.handNumber, gameState.redealCount) {
+        dealProgress.snapTo(0f)
+        dealProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        )
+    }
+
+    LaunchedEffect(pickedIndex) {
+        if (pickedIndex in 0..2 && !hasSubmitted) {
+            flipProgress.snapTo(0f)
+            glideProgress.snapTo(0f)
+            flipProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+            )
+            delay(540L)
+            glideProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+            )
+            if (!hasSubmitted) {
+                hasSubmitted = true
+                onPickCandidate(pickedIndex)
+            }
+        }
+    }
+
+    val chosenCard = gameState.trumpPickerCandidates.getOrNull(pickedIndex)
+    val chosenLabel = chosenCard?.let { card ->
+        if (card.joker) "Joker (Joker Trump)"
+        else "${card.rank}${card.cardSuit().symbol} (${card.cardSuit().label} Trump)"
+    }
+
+    Column(
+        modifier = modifier.testTag("trump_picker_selection_overlay"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Compact floating instruction pill on felt (no popup box)
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = EmeraldDeep.copy(alpha = 0.92f),
+            border = BorderStroke(1.3.dp, if (chosenCard != null) StatusOnline else GoldChampagne),
+            shadowElevation = 10.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Style,
+                    contentDescription = "Trump Picker",
+                    tint = if (chosenCard != null) StatusOnline else GoldHighlight,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (chosenLabel != null) {
+                        "Reserved privately: $chosenLabel"
+                    } else {
+                        "Tap 1 of 3 cards for Hidden Trump (2 enter your hand)"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (chosenCard != null) StatusOnline else GoldChampagne,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Direct on-table 3-card fan with single-tap flip & glide
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            (0 until 3).forEach { index ->
+                val isPicked = pickedIndex == index
+                val hasSelection = pickedIndex != -1
+                val dealScale = lerp(0.55f, 1f, dealProgress.value)
+                val dealDropPx = with(density) { lerp(-24.dp.toPx(), 0f, dealProgress.value) }
+                val fanAngle = (index - 1) * 7f
+
+                val glideT = glideProgress.value
+                val glideX = with(density) {
+                    when {
+                        !hasSelection -> 0f
+                        isPicked -> lerp(0f, 165.dp.toPx(), glideT)
+                        else -> lerp(0f, ((index - 1) * -12).dp.toPx(), glideT)
+                    }
+                }
+                val glideY = with(density) {
+                    when {
+                        !hasSelection -> 0f
+                        isPicked -> lerp(0f, 74.dp.toPx(), glideT)
+                        else -> lerp(0f, 88.dp.toPx(), glideT)
+                    }
+                }
+                val cardAlpha = if (hasSelection) lerp(1f, 0f, glideT) else dealProgress.value.coerceIn(0f, 1f)
+                val finalScale = dealScale * if (hasSelection) {
+                    if (isPicked) lerp(1.06f, 0.56f, glideT) else lerp(0.95f, 0.72f, glideT)
+                } else {
+                    1f
+                }
+
+                val flipT = if (isPicked) flipProgress.value else 0f
+                val flipScaleX = if (isPicked) abs(cos(flipT * PI)).toFloat().coerceAtLeast(0.06f) else 1f
+                val showFace = isPicked && flipT >= 0.5f && chosenCard != null
+
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .graphicsLayer {
+                            translationX = glideX
+                            translationY = dealDropPx + glideY
+                            scaleX = finalScale * flipScaleX
+                            scaleY = finalScale
+                            rotationZ = if (isPicked) lerp(fanAngle, 0f, flipT) else fanAngle
+                            alpha = cardAlpha
+                        }
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable(
+                            enabled = !isActionLoading && pickedIndex == -1 && !hasSubmitted
+                        ) {
+                            pickedIndex = index
+                        }
+                        .testTag("trump_picker_card_$index"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (showFace && chosenCard != null) {
+                        PlayingCardFront(
+                            card = chosenCard,
+                            width = 64.dp,
+                            height = 92.dp,
+                            selected = true
+                        )
+                    } else {
+                        PlayingCardBack(
+                            width = 64.dp,
+                            height = 92.dp
+                        )
+                    }
                 }
             }
         }
@@ -312,7 +668,7 @@ fun NareshCourtPrivateModal(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = EmeraldDeep.copy(alpha = 0.96f),
-        border = BorderStroke(1.5.dp, GoldChampagne),
+        border = BorderStroke(1.6.dp, GoldChampagne),
         shadowElevation = 14.dp,
         modifier = modifier
             .widthIn(min = 250.dp, max = 330.dp)
@@ -330,13 +686,13 @@ fun NareshCourtPrivateModal(
                 Icon(
                     imageVector = Icons.Filled.AutoAwesome,
                     contentDescription = "Private Joker Holder Choice",
-                    tint = GoldChampagne,
+                    tint = GoldHighlight,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
                     text = "Private Choice: Naresh Court",
                     style = MaterialTheme.typography.titleSmall,
-                    color = GoldChampagne,
+                    color = GoldHighlight,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -357,8 +713,11 @@ fun NareshCourtPrivateModal(
                 OutlinedButton(
                     onClick = { onDecide(false) },
                     enabled = !isActionLoading,
-                    border = BorderStroke(1.dp, EmeraldBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CreamText),
+                    border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = EmeraldCardSurface.copy(alpha = 0.7f),
+                        contentColor = CreamText
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -397,37 +756,41 @@ fun MidHandBidModal(
     val currentBid = gameState.finalBid ?: BidLevel.FIVE
     val validRaises = CourtPieceEngine.validMidHandRaises(gameState)
 
-    Dialog(onDismissRequest = {}) {
+    CompactLowDimDialog(
+        onDismissRequest = {},
+        dimAmount = 0.18f,
+        bottomReservePadding = 96.dp
+    ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = EmeraldDeep,
-            border = BorderStroke(1.5.dp, GoldRoyal),
-            shadowElevation = 16.dp,
+            shape = RoundedCornerShape(18.dp),
+            color = EmeraldDeep.copy(alpha = 0.96f),
+            border = BorderStroke(1.6.dp, GoldRoyal),
+            shadowElevation = 14.dp,
             modifier = Modifier
-                .widthIn(min = 320.dp, max = 440.dp)
+                .widthIn(min = 300.dp, max = 400.dp)
                 .testTag("mid_hand_bid_modal")
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = "Mid-Hand Bid (3 Cards Left)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = GoldChampagne,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = GoldHighlight,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Current Bid: ${currentBid.label} (Need ${gameState.finalBidTarget} tricks • Currently A ${gameState.teamATricks} – ${gameState.teamBTricks} B). Raise to a higher bid or keep ${currentBid.label}?",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Bid: ${currentBid.label} (Need ${gameState.finalBidTarget} · A ${gameState.teamATricks}–${gameState.teamBTricks} B). Raise or Pass?",
+                    style = MaterialTheme.typography.labelSmall,
                     color = CreamText,
                     textAlign = TextAlign.Center
                 )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     validRaises.forEach { level ->
                         Button(
@@ -438,27 +801,29 @@ fun MidHandBidModal(
                                 contentColor = EmeraldAbyss
                             ),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("mid_hand_raise_${level.name.lowercase()}")
                         ) {
-                            Text("Raise ${level.label}", fontWeight = FontWeight.Bold)
+                            Text("Raise ${level.label}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                         }
                     }
 
                     OutlinedButton(
                         onClick = { onSubmitMidHandBid(null) },
                         enabled = !isActionLoading,
-                        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.65f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldChampagne),
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .testTag("mid_hand_pass_button")
                     ) {
-                        Text("Pass", fontWeight = FontWeight.SemiBold)
+                        Text("Pass", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -484,17 +849,22 @@ fun HandFinishedModal(
         summary?.outcome == HandOutcome.BID_SUCCEEDED -> "Hand #${gameState.handNumber}: Bid Succeeded"
         summary?.outcome == HandOutcome.BID_FAILED_EARLY -> "Hand #${gameState.handNumber}: Early Failure"
         summary?.outcome == HandOutcome.DISQUALIFIED_FINAL_JOKER -> "Hand #${gameState.handNumber}: Final Joker Disqualification"
+        summary?.outcome == HandOutcome.DISQUALIFIED_TRUMP_REVEAL -> "Hand #${gameState.handNumber}: Trump Disqualification"
         else -> "Hand #${gameState.handNumber}: Hand Complete"
     }
 
-    Dialog(onDismissRequest = {}) {
+    CompactLowDimDialog(
+        onDismissRequest = {},
+        dimAmount = 0.34f,
+        bottomReservePadding = 16.dp
+    ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = EmeraldDeep,
-            border = BorderStroke(2.dp, if (isMatchOver) GoldChampagne else GoldRoyal),
+            shape = RoundedCornerShape(20.dp),
+            color = EmeraldDeep.copy(alpha = 0.97f),
+            border = BorderStroke(1.8.dp, if (isMatchOver) GoldHighlight else GoldRoyal),
             shadowElevation = 20.dp,
             modifier = Modifier
-                .widthIn(min = 360.dp, max = 500.dp)
+                .widthIn(min = 340.dp, max = 480.dp)
                 .testTag("hand_finished_modal")
         ) {
             Column(
@@ -528,8 +898,8 @@ fun HandFinishedModal(
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = EmeraldCardSurface,
-                    border = BorderStroke(1.dp, EmeraldBorder),
+                    color = EmeraldCardSurface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -551,7 +921,7 @@ fun HandFinishedModal(
                                 color = CreamText
                             )
                         }
-                        HorizontalDivider(color = EmeraldBorder)
+                        HorizontalDivider(color = GoldRoyal.copy(alpha = 0.25f))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -585,15 +955,18 @@ fun HandFinishedModal(
                     OutlinedButton(
                         onClick = onReturnToLobby,
                         enabled = !isActionLoading,
-                        border = BorderStroke(1.dp, EmeraldBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CreamText),
+                        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = EmeraldCardSurface.copy(alpha = 0.65f),
+                            contentColor = CreamText
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .testTag("hand_summary_lobby_button")
                     ) {
-                        Text("Lobby")
+                        Text("Lobby", fontWeight = FontWeight.SemiBold)
                     }
 
                     if (canControlMatch) {
@@ -667,22 +1040,38 @@ fun DualScoreboardDialog(
     val teamAPlayers = gameState.seats.filter { it.teamIndex == 0 }.sortedBy { it.seatIndex }
     val teamBPlayers = gameState.seats.filter { it.teamIndex == 1 }.sortedBy { it.seatIndex }
 
-    AlertDialog(
+    CompactLowDimDialog(
         onDismissRequest = onDismiss,
-        containerColor = EmeraldDeep,
-        titleContentColor = GoldChampagne,
-        textContentColor = CreamText,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        dimAmount = 0.32f,
+        bottomReservePadding = 12.dp
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = EmeraldDeep.copy(alpha = 0.97f),
+            border = BorderStroke(1.8.dp, GoldRoyal),
+            shadowElevation = 18.dp,
+            modifier = Modifier
+                .widthIn(min = 340.dp, max = 500.dp)
+                .testTag("dual_scoreboard_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Filled.EmojiEvents, contentDescription = "Scoreboard", tint = GoldRoyal)
-                Text("Match Scoreboard • Hand #${gameState.handNumber} (${gameState.playerCount}P)")
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.EmojiEvents, contentDescription = "Scoreboard", tint = GoldRoyal)
+                    Text(
+                        text = "Match Scoreboard • Hand #${gameState.handNumber} (${gameState.playerCount}P)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = GoldHighlight,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
                 Text(
                     text = "Lower penalty is better. Reaching 52+ Normal Penalties loses the match. Court & Naresh Court penalties track separately.",
                     style = MaterialTheme.typography.bodySmall,
@@ -711,17 +1100,19 @@ fun DualScoreboardDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = GoldRoyal, contentColor = EmeraldAbyss)
-            ) {
-                Text("Close")
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(containerColor = GoldRoyal, contentColor = EmeraldAbyss),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("Close", fontWeight = FontWeight.Bold)
+                }
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -737,8 +1128,8 @@ private fun DualTeamScoreColumn(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
-        color = EmeraldCardSurface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f))
+        color = EmeraldCardSurface.copy(alpha = 0.92f),
+        border = BorderStroke(1.2.dp, accent.copy(alpha = 0.7f))
     ) {
         Column(
             modifier = Modifier.padding(10.dp),
@@ -767,7 +1158,7 @@ private fun DualTeamScoreColumn(
                 style = MaterialTheme.typography.labelSmall,
                 color = StatusOnline
             )
-            HorizontalDivider(color = EmeraldBorder)
+            HorizontalDivider(color = GoldRoyal.copy(alpha = 0.25f))
             players.forEach { seat ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -793,77 +1184,98 @@ private fun DualTeamScoreColumn(
 
 @Composable
 fun RulebookReferenceDialog(onDismiss: () -> Unit) {
-    AlertDialog(
+    CompactLowDimDialog(
         onDismissRequest = onDismiss,
-        containerColor = EmeraldDeep,
-        titleContentColor = GoldChampagne,
-        textContentColor = CreamText,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Filled.AutoStories, contentDescription = "Rulebook", tint = GoldRoyal)
-                Text("Court Piece Complete Rules")
-            }
-        },
-        text = {
+        dimAmount = 0.34f,
+        bottomReservePadding = 12.dp
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = EmeraldDeep.copy(alpha = 0.97f),
+            border = BorderStroke(1.8.dp, GoldRoyal),
+            shadowElevation = 18.dp,
+            modifier = Modifier
+                .widthIn(min = 340.dp, max = 520.dp)
+                .testTag("rulebook_reference_dialog")
+        ) {
             Column(
-                modifier = Modifier
-                    .heightIn(max = 340.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                RuleSummarySection(
-                    title = "1. Decks & Anticlockwise Dealing (5 + 3)",
-                    body = "4P uses 32 cards (A–7 minus 7♠ + Joker). 6P uses 48 cards (A–3 minus 3♠ + Joker). Deal 5 cards anticlockwise, run normal auction, pick hidden trump, then deal 3 more cards."
-                )
-                RuleSummarySection(
-                    title = "2. Auction & Hidden Trump",
-                    body = "Bids: 5, 6, 7, Court (8). Must raise strictly; self-raise allowed; pass locks you out. All pass = same dealer redeals. Joker trump is allowed only if Joker was in your first 5 cards. Hidden trump has no power until an eligible player reveals it when void in the led suit."
-                )
-                RuleSummarySection(
-                    title = "3. Normal Court Piece — Reveal & Joker Rules",
-                    body = "• The Joker can be played in any trick except as the lead card, even when holding cards of the led suit.\n" +
-                        "• If you reveal or declare Trump during a trick, you cannot play the Joker in that same trick (and must play the revealed trump suit if held).\n" +
-                        "• Illegal Joker plays are blocked with an explanation message.\n" +
-                        "• If Trick 8 leaves the Joker holder with only the Joker to lead, the hand disqualifies with 0 points."
-                )
-                RuleSummarySection(
-                    title = "4. Naresh Court (Solo Hand)",
-                    body = "After all 8 cards are dealt, the Joker holder privately chooses Naresh Court (No Trump, value 4 Courts: −4 on win, +8 on failure, must win all 8 tricks) or Pass:\n" +
-                        "• The NC chooser plays alone for their team.\n" +
-                        "• The NC chooser's teammates are observers and cannot play cards during that hand.\n" +
-                        "• Opponents play normally for their own team.\n" +
-                        "• Joker must be led on the first trick (takes priority over normal Joker restrictions).\n" +
-                        "• When Joker is led on Trick 1, every other active player must play Spades (♠) if they have any Spades.\n" +
-                        "• Active players without Spades may play any other suit."
-                )
-                RuleSummarySection(
-                    title = "5. Mid-Hand Bidding, Early Failure & Penalties",
-                    body = "At 3 cards left in a normal hand (< Court), the bidder may raise or pass. If tricks won + tricks left < target, early failure scores immediately once. Success subtracts from opponent penalty / transfers excess; failure adds 2×bid (or 2 Court / 8 NC) and transfers existing penalties. 52+ Normal Penalties loses the match."
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = GoldRoyal, contentColor = EmeraldAbyss)
-            ) {
-                Icon(Icons.Filled.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Close")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.AutoStories, contentDescription = "Rulebook", tint = GoldRoyal)
+                    Text(
+                        text = "Court Piece Complete Rules",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = GoldHighlight,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RuleSummarySection(
+                        title = "1. Decks & Anticlockwise Dealing (5 + 3)",
+                        body = "4P uses 32 cards (A–7 minus 7♠ + Joker). 6P uses 48 cards (A–3 minus 3♠ + Joker). Deal 5 cards anticlockwise, run normal auction, pick hidden trump, then deal 3 more cards."
+                    )
+                    RuleSummarySection(
+                        title = "2. Auction, Hidden Trump & Trump Picker",
+                        body = "Bids: 5, 6, 7, Court (8). Must raise strictly; self-raise allowed; pass locks you out. All pass = same dealer redeals. Choose a suit, Joker Trump (if held in first 5), or TRUMP – PICK FROM 3 CARDS: keep 1 of your 3 second-distribution cards face-down as hidden trump while the other 2 enter your hand (7 cards in hand). On Trick 8, if unrevealed when selector's turn arrives, it auto-reveals and auto-plays (except Joker can never lead Trick 8—leading with reserved Joker triggers Final-Card Joker Disqualification)."
+                    )
+                    RuleSummarySection(
+                        title = "3. Normal Court Piece — Reveal, Disqualification & Joker",
+                        body = "• The Joker can be played in any trick except as the lead card, even when holding cards of the led suit.\n" +
+                            "• If you reveal or declare Trump during a trick, you cannot play the Joker in that same trick (and must play the revealed trump suit if held).\n" +
+                            "• Trump Picker Reveal: Shows the reserved card publicly on the Trump Deck for 3 seconds before returning it to the selector's hand.\n" +
+                            "• Trump Disqualification: Immediately when any player legally reveals a hidden trump suit (excluding Joker trump), if NO opponent currently holds that suit AND no opponent has played that suit in completed tricks, the hand ends immediately with 0 points awarded.\n" +
+                            "• If Trick 8 leaves the leader with only the Joker to lead (including a reserved Joker in Trump Picker), the hand disqualifies with 0 points. If another player leads Trick 8 first, a reserved Joker auto-reveals and plays on the selector's turn."
+                    )
+                    RuleSummarySection(
+                        title = "4. Naresh Court (Solo Hand)",
+                        body = "After all 8 cards are dealt, the Joker holder privately chooses Naresh Court (No Trump, value 4 Courts: −4 on win, +8 on failure, must win all 8 tricks) or Pass:\n" +
+                            "• The NC chooser plays alone for their team.\n" +
+                            "• The NC chooser's teammates are observers and cannot play cards during that hand.\n" +
+                            "• Opponents play normally for their own team.\n" +
+                            "• Joker must be led on the first trick (takes priority over normal Joker restrictions).\n" +
+                            "• When Joker is led on Trick 1, every other active player must play Spades (♠) if they have any Spades.\n" +
+                            "• Active players without Spades may play any other suit."
+                    )
+                    RuleSummarySection(
+                        title = "5. Mid-Hand Bidding, Early Failure & Penalties",
+                        body = "At 3 cards left in a normal hand (< Court), the bidder may raise or pass. If tricks won + tricks left < target, early failure scores immediately once. Success subtracts from opponent penalty / transfers excess; failure adds 2×bid (or 2 Court / 8 NC) and transfers existing penalties. 52+ Normal Penalties loses the match."
+                    )
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(containerColor = GoldRoyal, contentColor = EmeraldAbyss),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Close", fontWeight = FontWeight.Bold)
+                }
             }
         }
-    )
+    }
 }
 
 @Composable
 private fun RuleSummarySection(title: String, body: String) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = EmeraldFelt.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, EmeraldBorder)
+        color = EmeraldCardSurface.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.35f))
     ) {
         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(text = title, style = MaterialTheme.typography.labelLarge, color = GoldChampagne, fontWeight = FontWeight.Bold)
@@ -882,19 +1294,23 @@ fun AudioSettingsDialog(
     onToggleIllegalMoveSound: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    CompactLowDimDialog(
+        onDismissRequest = onDismiss,
+        dimAmount = 0.34f,
+        bottomReservePadding = 12.dp
+    ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = EmeraldDeep,
-            border = BorderStroke(1.5.dp, GoldRoyal),
+            shape = RoundedCornerShape(20.dp),
+            color = EmeraldDeep.copy(alpha = 0.97f),
+            border = BorderStroke(1.8.dp, GoldRoyal),
             shadowElevation = 18.dp,
             modifier = Modifier
-                .widthIn(min = 320.dp, max = 440.dp)
+                .widthIn(min = 320.dp, max = 450.dp)
                 .testTag("audio_settings_dialog")
         ) {
             Column(
                 modifier = Modifier
-                    .padding(18.dp)
+                    .padding(16.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -910,7 +1326,7 @@ fun AudioSettingsDialog(
                     Text(
                         text = "Table Audio Settings",
                         style = MaterialTheme.typography.titleMedium,
-                        color = GoldChampagne,
+                        color = GoldHighlight,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -918,8 +1334,8 @@ fun AudioSettingsDialog(
                 // Background Music Card
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = EmeraldCardSurface,
-                    border = BorderStroke(1.dp, EmeraldBorder)
+                    color = EmeraldCardSurface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.4f))
                 ) {
                     Column(
                         modifier = Modifier
@@ -950,7 +1366,7 @@ fun AudioSettingsDialog(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "Soft instrumental lounge loop",
+                                        text = "Royal card-room lounge ambiance",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MutedSage
                                     )
@@ -987,7 +1403,7 @@ fun AudioSettingsDialog(
                                 colors = SliderDefaults.colors(
                                     thumbColor = GoldChampagne,
                                     activeTrackColor = GoldRoyal,
-                                    inactiveTrackColor = EmeraldBorder
+                                    inactiveTrackColor = GoldRoyal.copy(alpha = 0.25f)
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -1005,11 +1421,102 @@ fun AudioSettingsDialog(
                     }
                 }
 
+                // Card & Table Sound Effects Card
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = EmeraldCardSurface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.4f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.GraphicEq,
+                                    contentDescription = "Card and table sound effects",
+                                    tint = if (settings.sfxEnabled) GoldChampagne else MutedSage,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Card & Table Sound Effects",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = CreamText,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Card taps, deals, trick wins & trump chimes",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MutedSage
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = settings.sfxEnabled,
+                                onCheckedChange = onToggleSfx,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = EmeraldAbyss,
+                                    checkedTrackColor = GoldRoyal,
+                                    uncheckedThumbColor = MutedSage,
+                                    uncheckedTrackColor = EmeraldAbyss
+                                ),
+                                modifier = Modifier.testTag("sfx_toggle_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Vol",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedSage
+                            )
+                            Slider(
+                                value = settings.sfxVolume,
+                                onValueChange = onChangeSfxVolume,
+                                enabled = settings.sfxEnabled,
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = GoldChampagne,
+                                    activeTrackColor = GoldRoyal,
+                                    inactiveTrackColor = GoldRoyal.copy(alpha = 0.25f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("sfx_volume_slider")
+                            )
+                            Text(
+                                text = "${(settings.sfxVolume * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (settings.sfxEnabled) GoldChampagne else MutedSage,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.width(34.dp),
+                                textAlign = TextAlign.End
+                            )
+                        }
+                    }
+                }
+
                 // Illegal-Move Feedback Tone Card
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = EmeraldCardSurface,
-                    border = BorderStroke(1.dp, EmeraldBorder)
+                    color = EmeraldCardSurface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.4f))
                 ) {
                     Row(
                         modifier = Modifier
@@ -1041,7 +1548,7 @@ fun AudioSettingsDialog(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Soft low-volume chime + vibration on invalid play (card chimes stay muted)",
+                                    text = "Soft low-volume chime + subtle vibration on invalid play",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MutedSage
                                 )

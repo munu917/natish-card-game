@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.GameRoom
 import com.example.data.model.UiState
+import com.example.ui.components.PalaceCardRoomBackground
 import com.example.ui.components.RoyalAvatarBadge
 import com.google.firebase.Timestamp
 import java.text.DateFormat
@@ -86,6 +87,7 @@ import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldFelt
 import com.example.ui.theme.EmeraldFeltBright
 import com.example.ui.theme.GoldChampagne
+import com.example.ui.theme.GoldHighlight
 import com.example.ui.theme.GoldRoyal
 import com.example.ui.theme.MutedSage
 import com.example.ui.theme.StatusOnline
@@ -155,19 +157,15 @@ fun LobbyScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { innerPadding ->
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(EmeraldAbyss, EmeraldDeep, EmeraldAbyss)
-                    )
-                )
-                .padding(innerPadding),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
+            PalaceCardRoomBackground(dimmedForMenus = true)
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .padding(innerPadding)
                     .widthIn(max = 1020.dp)
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -175,8 +173,9 @@ fun LobbyScreen(
                 // Compact Top Landscape Header
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = EmeraldCardSurface,
-                    border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.45f)),
+                    color = EmeraldDeep.copy(alpha = 0.92f),
+                    border = BorderStroke(1.4.dp, GoldRoyal.copy(alpha = 0.65f)),
+                    shadowElevation = 8.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -234,11 +233,19 @@ fun LobbyScreen(
                             }
                         }
 
-                        Text(
-                            text = "COURT PIECE",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = GoldChampagne
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "NATISH",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = GoldHighlight,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "ROYAL COURT PIECE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GoldChampagne
+                            )
+                        }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -326,8 +333,9 @@ fun LobbyScreen(
                     // Left Column: Create Private Table
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = EmeraldCardSurface,
-                        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.5f)),
+                        color = EmeraldDeep.copy(alpha = 0.92f),
+                        border = BorderStroke(1.4.dp, GoldRoyal.copy(alpha = 0.6f)),
+                        shadowElevation = 8.dp,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -444,8 +452,9 @@ fun LobbyScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = EmeraldCardSurface,
-                            border = BorderStroke(1.dp, EmeraldBorder),
+                            color = EmeraldDeep.copy(alpha = 0.92f),
+                            border = BorderStroke(1.4.dp, GoldRoyal.copy(alpha = 0.55f)),
+                            shadowElevation = 8.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -537,8 +546,9 @@ fun LobbyScreen(
 
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = EmeraldFelt.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, EmeraldBorder),
+                            color = EmeraldCardSurface.copy(alpha = 0.90f),
+                            border = BorderStroke(1.2.dp, GoldRoyal.copy(alpha = 0.45f)),
+                            shadowElevation = 6.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -683,10 +693,10 @@ private fun PlayerCountOptionCard(
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) EmeraldFeltBright else EmeraldDeep,
+        color = if (selected) EmeraldFeltBright else EmeraldCardSurface.copy(alpha = 0.88f),
         border = BorderStroke(
             width = if (selected) 2.dp else 1.dp,
-            color = if (selected) GoldRoyal else EmeraldBorder
+            color = if (selected) GoldHighlight else GoldRoyal.copy(alpha = 0.35f)
         )
     ) {
         Row(
@@ -724,8 +734,9 @@ private fun ActiveReconnectRoomCard(
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = EmeraldFeltBright.copy(alpha = 0.85f),
-        border = BorderStroke(1.5.dp, GoldRoyal),
+        color = EmeraldCardSurface.copy(alpha = 0.94f),
+        border = BorderStroke(1.5.dp, GoldHighlight),
+        shadowElevation = 6.dp,
         modifier = Modifier
             .widthIn(min = 280.dp, max = 380.dp)
             .testTag("reconnect_room_card_${room.roomCode}")
@@ -806,7 +817,7 @@ private fun EditProfileDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = EmeraldDeep,
-        titleContentColor = GoldChampagne,
+        titleContentColor = GoldHighlight,
         textContentColor = CreamText,
         title = { Text("Player Identity") },
         text = {

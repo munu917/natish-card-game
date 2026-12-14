@@ -1,0 +1,7 @@
+{
+  "versionCode": 6,
+  "versionName": "2.0",
+  "apkUrl": "https://github.com/munu917/natish-card-game/releases/download/v2.0/Natish-Card-Game-v2.0.apk",
+  "releaseNotes": "- Version 2.0 graphical overhaul: 3D palace card-room backdrop, ornate gold-bordered emerald oval table, felt-seated 3D Trump deck, circular golden-framed avatars, realistic playing cards, dark-green & gold UI, and smooth dealing/play/collection animations.\n- Gameplay refinements: 1-second completed trick viewing delay before collection, automatic final-trick Trump Picker reveal rules, and the Trump Revelation Disqualification rule (disqualifies the hand with 0 points if no opponent holds or has played the revealed normal Trump suit).\n- Preserves Joker follow-suit freedom, Naresh Court rules, audio controls, multiplayer voice chat, and in-app GitHub APK updates.",
+  "sha256": "a2b6ac9a5d6138afd11c458174acca10b07bad0c52649d5fbc66a78586e41875"
+}

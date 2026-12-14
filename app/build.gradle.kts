@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.courtpiece.krmvxq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 5
-    versionName = "1.4"
+    versionCode = 6
+    versionName = "2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

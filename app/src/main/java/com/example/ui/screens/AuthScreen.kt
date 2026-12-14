@@ -5,7 +5,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -64,16 +62,15 @@ import androidx.lifecycle.lifecycleScope
 import com.example.R
 import com.example.data.auth.findActivity
 import com.example.data.auth.onGoogleSignInClicked
+import com.example.ui.components.PalaceCardRoomBackground
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.example.ui.theme.CreamText
 import com.example.ui.theme.EmeraldAbyss
-import com.example.ui.theme.EmeraldBorder
 import com.example.ui.theme.EmeraldCardSurface
 import com.example.ui.theme.EmeraldDeep
-import com.example.ui.theme.EmeraldFelt
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.GoldRoyal
 import com.example.ui.theme.MutedSage
@@ -101,19 +98,15 @@ fun AuthScreen(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(EmeraldAbyss, EmeraldDeep, EmeraldFelt, EmeraldAbyss)
-                )
-            )
-            .windowInsetsPadding(WindowInsets.safeDrawing),
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
+        PalaceCardRoomBackground(dimmedForMenus = true)
+
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn() + slideInVertically(initialOffsetY = { it / 10 })
+            enter = fadeIn() + slideInVertically(initialOffsetY = { it / 10 }),
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
             Row(
                 modifier = Modifier
@@ -134,9 +127,9 @@ fun AuthScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.5.dp, GoldRoyal.copy(alpha = 0.65f)),
+                        border = BorderStroke(1.8.dp, GoldRoyal.copy(alpha = 0.8f)),
                         color = EmeraldDeep,
-                        shadowElevation = 10.dp,
+                        shadowElevation = 12.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Box(modifier = Modifier.height(132.dp)) {
@@ -294,8 +287,9 @@ fun AuthScreen(
                 // Right Pane: Luxury Highlights
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = EmeraldCardSurface.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, EmeraldBorder),
+                    color = EmeraldDeep.copy(alpha = 0.92f),
+                    border = BorderStroke(1.4.dp, GoldRoyal.copy(alpha = 0.55f)),
+                    shadowElevation = 10.dp,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -347,8 +341,8 @@ private fun FeatureRow(
     ) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = EmeraldFelt,
-            border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.4f)),
+            color = EmeraldCardSurface,
+            border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.55f)),
             modifier = Modifier.size(38.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {

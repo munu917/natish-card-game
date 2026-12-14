@@ -127,11 +127,32 @@ class RoomViewModel(
         val resolvedPhase = when (room.phase) {
             "DEAL_REMAINING_3" -> GamePhase.TRUMP_SELECTION
             "REDEAL_NEEDED" -> GamePhase.NORMAL_AUCTION
+            "NARESH_COURT_RESTORE",
+            "TRICK_8_PICKER_AUTO_REVEAL" -> GamePhase.TRICK_PLAYING
             else -> GamePhase.fromRaw(room.phase)
         }
 
+        val isPickerOwner = room.usedTrumpPicker && room.bidderUid == currentUserId
+        val pickerCandidatesForMe = if (isPickerOwner && resolvedPhase == GamePhase.TRUMP_PICKER_SELECTION && secret != null) {
+            secret.pickerCandidates
+        } else {
+            emptyList()
+        }
+        val pickedCardForMe = if (isPickerOwner && !room.trumpRevealed && secret != null) {
+            secret.pickedCard
+        } else {
+            null
+        }
+
         val jokerFirstFiveSeat = if (myHand?.jokerInFirstFive == true) mySeatIndex else -1
-        val jokerHolderSeat = if (myHand?.hasJoker == true) mySeatIndex else -1
+        val jokerHolderSeat = if (
+            myHand?.hasJoker == true ||
+            (isPickerOwner && secret?.pickedCardIsJoker == true)
+        ) {
+            mySeatIndex
+        } else {
+            -1
+        }
 
         val summary = if (room.lastHandOutcome.isNotBlank()) {
             HandSummary(
@@ -173,9 +194,19 @@ class RoomViewModel(
             hiddenTrump = resolvedHiddenTrump,
             trumpRevealed = room.trumpRevealed,
             revealedThisTrickByCaller = room.revealedThisTrickByCaller,
+            usedTrumpPicker = room.usedTrumpPicker,
+            trumpPickerCandidates = pickerCandidatesForMe,
+            pickedTrumpCard = pickedCardForMe,
+            revealedPickerCard = room.revealedPickerCard,
+            trumpPickerAutoPlayOnReturn = room.trumpPickerAutoPlayOnReturn,
             isNareshCourt = room.nareshCourt,
             currentTrick = room.currentTrick,
             lastCompletedTrick = room.lastCompletedTrick,
+            completedTricks = if (room.completedTrickCards.isNotEmpty()) {
+                listOf(room.completedTrickCards)
+            } else {
+                emptyList()
+            },
             lastTrickWinnerSeatIndex = room.lastTrickWinnerSeatIndex.takeIf { it >= 0 },
             teamATricks = room.teamATricks,
             teamBTricks = room.teamBTricks,
@@ -248,6 +279,8 @@ class RoomViewModel(
         startPresenceLoop()
         startHostAutomationLoop()
         startFinalJokerWatchLoop()
+        startTrumpRevealCheckLoop()
+        startTrumpPickerAutomationLoop()
         startVoicePlaybackSyncLoop()
         startVoicePublisherLoop()
     }
@@ -293,6 +326,7 @@ class RoomViewModel(
                 if (room != null &&
                     hand != null &&
                     !room.nareshCourt &&
+                    !(room.usedTrumpPicker && !room.trumpRevealed && room.bidderUid == currentUserId) &&
                     room.phase == "TRICK_PLAYING" &&
                     room.currentTurnUid == currentUserId &&
                     room.currentTrick.isEmpty() &&
@@ -301,6 +335,116 @@ class RoomViewModel(
                     hand.cards.first().joker
                 ) {
                     repository.declareFinalJokerDisqualification(roomId)
+                }
+            }
+        }
+    }
+
+    private fun startTrumpPickerAutomationLoop() {
+        viewModelScope.launch {
+            roomState.collectLatest { ui ->
+                val room = (ui as? UiState.Success)?.data ?: return@collectLatest
+                when (room.phase) {
+                    "NARESH_COURT_RESTORE" -> {
+                        val pickerUid = room.seats.firstOrNull { it.seatIndex == room.trumpRevealerSeatIndex }?.uid
+                        if (pickerUid == currentUserId) {
+                            repository.completeNareshCourtPickerRestore(roomId)
+                        } else if (room.hostUid == currentUserId && pickerUid != null) {
+                            if (room.connectionStates[pickerUid] != "ONLINE") {
+                                repository.completeNareshCourtPickerRestore(roomId)
+                            } else {
+                                delay(1_200L)
+                                val latest = (roomState.value as? UiState.Success)?.data
+                                if (latest?.phase == "NARESH_COURT_RESTORE") {
+                                    repository.completeNareshCourtPickerRestore(roomId)
+                                }
+                            }
+                        }
+                    }
+                    "TRICK_8_PICKER_AUTO_REVEAL" -> {
+                        if (room.bidderUid == currentUserId) {
+                            delay(1_440L)
+                            val latest = (roomState.value as? UiState.Success)?.data
+                            if (latest?.phase == "TRICK_8_PICKER_AUTO_REVEAL") {
+                                repository.triggerTrick8PickerAutoReveal(roomId)
+                            }
+                        } else if (room.hostUid == currentUserId) {
+                            if (room.connectionStates[room.bidderUid] != "ONLINE") {
+                                delay(1_440L)
+                                val latest = (roomState.value as? UiState.Success)?.data
+                                if (latest?.phase == "TRICK_8_PICKER_AUTO_REVEAL") {
+                                    repository.triggerTrick8PickerAutoReveal(roomId)
+                                }
+                            } else {
+                                delay(2_940L)
+                                val latest = (roomState.value as? UiState.Success)?.data
+                                if (latest?.phase == "TRICK_8_PICKER_AUTO_REVEAL") {
+                                    repository.triggerTrick8PickerAutoReveal(roomId)
+                                }
+                            }
+                        }
+                    }
+                    GamePhase.TRUMP_PICKER_REVEAL.name -> {
+                        if (room.bidderUid == currentUserId) {
+                            delay(TRUMP_PICKER_REVEAL_DELAY_MS)
+                            repository.completeTrumpPickerReveal(roomId)
+                        } else if (room.hostUid == currentUserId && room.trumpPickerAutoPlayOnReturn) {
+                            delay(TRUMP_PICKER_REVEAL_DELAY_MS + 800L)
+                            val latest = (roomState.value as? UiState.Success)?.data
+                            if (latest?.phase == GamePhase.TRUMP_PICKER_REVEAL.name) {
+                                repository.completeTrumpPickerReveal(roomId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startTrumpRevealCheckLoop() {
+        viewModelScope.launch {
+            combine(roomState, privateHandState) { rUi, hUi ->
+                (rUi as? UiState.Success)?.data to (hUi as? UiState.Success)?.data
+            }.collectLatest { (room, hand) ->
+                if (room == null || room.phase != GamePhase.TRUMP_REVEAL_CHECK.name) {
+                    return@collectLatest
+                }
+                val revealerTeam = room.trumpRevealerSeatIndex.let { idx ->
+                    if (idx >= 0) idx % 2 else -1
+                }
+                val mySeat = room.seats.firstOrNull { it.uid == currentUserId }
+                if (hand != null &&
+                    mySeat != null &&
+                    revealerTeam >= 0 &&
+                    mySeat.teamIndex != revealerTeam &&
+                    !room.trumpRevealChecks.containsKey(currentUserId)
+                ) {
+                    repository.submitTrumpRevealCheck(roomId)
+                }
+
+                if (room.hostUid == currentUserId && revealerTeam >= 0) {
+                    val pendingOpponents = room.seats.filter { seat ->
+                        seat.teamIndex != revealerTeam && !room.trumpRevealChecks.containsKey(seat.uid)
+                    }
+                    // Resolve offline opponents immediately from host dealerPool
+                    pendingOpponents
+                        .filter { room.connectionStates[it.uid] != "ONLINE" }
+                        .forEach { opp ->
+                            repository.submitTrumpRevealCheck(roomId, offlineTargetUid = opp.uid)
+                        }
+
+                    // Fallback timeout in case an online opponent stalls mid-network
+                    if (pendingOpponents.any { room.connectionStates[it.uid] == "ONLINE" }) {
+                        delay(1_800L)
+                        val latestRoom = (roomState.value as? UiState.Success)?.data
+                        if (latestRoom != null && latestRoom.phase == GamePhase.TRUMP_REVEAL_CHECK.name) {
+                            latestRoom.seats
+                                .filter { it.teamIndex != revealerTeam && !latestRoom.trumpRevealChecks.containsKey(it.uid) }
+                                .forEach { stalledOpp ->
+                                    repository.submitTrumpRevealCheck(roomId, offlineTargetUid = stalledOpp.uid)
+                                }
+                        }
+                    }
                 }
             }
         }
@@ -509,6 +653,24 @@ class RoomViewModel(
         }
     }
 
+    fun selectTrumpPickerMode() {
+        viewModelScope.launch {
+            _isActionLoading.value = true
+            repository.startTrumpPickerMode(roomId)
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to start Trump Picker." }
+            _isActionLoading.value = false
+        }
+    }
+
+    fun pickTrumpFromThreeCards(candidateIndex: Int) {
+        viewModelScope.launch {
+            _isActionLoading.value = true
+            repository.pickTrumpFromThreeCards(roomId, candidateIndex)
+                .onFailure { _statusBanner.value = it.localizedMessage ?: "Unable to pick trump card." }
+            _isActionLoading.value = false
+        }
+    }
+
     fun decideNareshCourt(declare: Boolean) {
         viewModelScope.launch {
             _isActionLoading.value = true
@@ -603,5 +765,6 @@ class RoomViewModel(
     private companion object {
         const val STOP_TIMEOUT_MILLIS = 5000L
         const val HEARTBEAT_INTERVAL_MS = 18_000L
+        const val TRUMP_PICKER_REVEAL_DELAY_MS = 3_000L
     }
 }

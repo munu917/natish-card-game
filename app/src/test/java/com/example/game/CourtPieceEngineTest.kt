@@ -188,7 +188,7 @@ class CourtPieceEngineTest {
             trumpRevealed = false,
             isNareshCourt = false,
             hands = mapOf(
-                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.DIAMONDS, "7")),
+                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.HEARTS, "7")),
                 1 to listOf(card(CardSuit.HEARTS, "8"), card(CardSuit.CLUBS, "K"), joker()),
                 2 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.DIAMONDS, "8")),
                 3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.DIAMONDS, "9"))
@@ -231,7 +231,7 @@ class CourtPieceEngineTest {
             hiddenTrump = TrumpOption.HEARTS,
             trumpRevealed = false,
             hands = mapOf(
-                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.DIAMONDS, "7")),
+                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.HEARTS, "7")),
                 1 to listOf(card(CardSuit.CLUBS, "K"), joker()),
                 2 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.DIAMONDS, "8")),
                 3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.DIAMONDS, "9"))
@@ -504,7 +504,7 @@ class CourtPieceEngineTest {
             hands = mapOf(
                 0 to listOf(card(CardSuit.SPADES, "A")),
                 1 to listOf(card(CardSuit.CLUBS, "A")), // void in Spades
-                2 to listOf(card(CardSuit.SPADES, "K")),
+                2 to listOf(card(CardSuit.SPADES, "K"), card(CardSuit.CLUBS, "7")),
                 3 to listOf(card(CardSuit.SPADES, "Q")),
                 4 to listOf(card(CardSuit.SPADES, "J")),
                 5 to listOf(card(CardSuit.SPADES, "10"))
@@ -766,7 +766,7 @@ class CourtPieceEngineTest {
             hiddenTrump = TrumpOption.HEARTS,
             trumpRevealed = false,
             hands = mapOf(
-                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.CLUBS, "7")),
+                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.HEARTS, "7")),
                 1 to listOf(card(CardSuit.HEARTS, "K"), card(CardSuit.DIAMONDS, "8")), // Void in Spades
                 2 to listOf(card(CardSuit.SPADES, "9"), joker()),                     // Holds Spades + Joker
                 3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.CLUBS, "8"))
@@ -804,5 +804,593 @@ class CourtPieceEngineTest {
 
         assertEquals(1, s.teamATricks)
         assertEquals(2, s.lastTrickWinnerSeatIndex)
+    }
+
+    @Test
+    fun trumpRevealDisqualifies4PHandWhenNoOpponentHoldsOrPlayedRevealedSuitEvenIfTeammateHoldsIt() {
+        // 4P: Seats 0 & 2 = Team A, Seats 1 & 3 = Team B.
+        // Revealer can be bidder (Seat 0), partner (Seat 2), or opponent (Seat 1).
+        // Test Seat 2 (partner of bidder Seat 0) revealing HEARTS while Seat 0 holds HEARTS,
+        // and opponents Seat 1 & Seat 3 hold ONLY non-Hearts + JOKER.
+        val base = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            dealerSeatIndex = 1,
+            handNumber = 2,
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 1,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.SIX,
+            finalBidTarget = 6,
+            hiddenTrump = TrumpOption.HEARTS,
+            trumpRevealed = false,
+            normalPenaltyA = 4,
+            normalPenaltyB = 7,
+            courtPenaltyA = 1,
+            courtPenaltyB = 2,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.HEARTS, "A"), card(CardSuit.HEARTS, "K")),
+                1 to listOf(card(CardSuit.SPADES, "A"), joker()),
+                2 to listOf(card(CardSuit.HEARTS, "8"), card(CardSuit.CLUBS, "K")), // Void in Spades
+                3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.DIAMONDS, "9"))
+            )
+        )
+
+        // Seat 1 leads Spades A; now Seat 2's turn and Seat 2 has no Spades
+        val afterLead = (CourtPieceEngine.playCard(base, 1, "SA") as EngineResult.Success).state
+        assertTrue(CourtPieceEngine.canRevealTrump(afterLead, 2))
+
+        val revealed = (CourtPieceEngine.revealTrump(afterLead, 2) as EngineResult.Success).state
+
+        // Hand must end immediately with DISQUALIFIED_TRUMP_REVEAL and 0 points awarded
+        assertEquals(GamePhase.HAND_FINISHED, revealed.phase)
+        assertTrue(revealed.trumpRevealed)
+        assertFalse(revealed.revealedThisTrickByCaller)
+        assertEquals(HandOutcome.DISQUALIFIED_TRUMP_REVEAL, revealed.lastHandSummary?.outcome)
+        assertEquals(0, revealed.lastHandSummary?.normalPenaltyDeltaA)
+        assertEquals(0, revealed.lastHandSummary?.normalPenaltyDeltaB)
+        assertEquals(0, revealed.lastHandSummary?.courtPenaltyDeltaA)
+        assertEquals(0, revealed.lastHandSummary?.courtPenaltyDeltaB)
+        assertEquals(4, revealed.normalPenaltyA)
+        assertEquals(7, revealed.normalPenaltyB)
+        assertEquals(1, revealed.courtPenaltyA)
+        assertEquals(2, revealed.courtPenaltyB)
+        assertEquals(0, revealed.teamATricks)
+        assertEquals(0, revealed.teamBTricks)
+
+        // No further moves or duplicate scoring allowed
+        assertTrue(CourtPieceEngine.playCard(revealed, 2, "H8") is EngineResult.InvalidMove)
+        assertTrue(CourtPieceEngine.revealTrump(revealed, 2) is EngineResult.InvalidMove)
+
+        // Starting next hand works and preserves dealer rotation (1 -> 2)
+        val nextHand = (CourtPieceEngine.startNextHand(revealed) as EngineResult.Success).state
+        assertEquals(3, nextHand.handNumber)
+        assertEquals(2, nextHand.dealerSeatIndex)
+        assertEquals(GamePhase.NORMAL_AUCTION, nextHand.phase)
+        assertTrue(nextHand.completedTricks.isEmpty())
+    }
+
+    @Test
+    fun trumpRevealDisqualifies6POnlyWhenAllThreeOpponentsHaveZeroRevealedSuitCards() {
+        // 6P: Seats 0, 2, 4 = Team A; Seats 1, 3, 5 = Team B.
+        // Case A: Opponent Team B (Seat 1) reveals CLUBS when Seats 0, 2, 4 all have 0 CLUBS (while Seat 3 & 5 hold CLUBS).
+        val baseDisq = CourtPieceGameState(
+            playerCount = 6,
+            seats = seats6(),
+            dealerSeatIndex = 0,
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 0,
+            bidderSeatIndex = 1,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.CLUBS,
+            trumpRevealed = false,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.DIAMONDS, "8")),
+                1 to listOf(card(CardSuit.CLUBS, "A"), card(CardSuit.HEARTS, "9")), // Void in Spades
+                2 to listOf(card(CardSuit.SPADES, "K"), joker()),
+                3 to listOf(card(CardSuit.SPADES, "Q"), card(CardSuit.CLUBS, "K")),
+                4 to listOf(card(CardSuit.SPADES, "J"), card(CardSuit.HEARTS, "10")),
+                5 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.CLUBS, "Q"))
+            )
+        )
+        val leadDisq = (CourtPieceEngine.playCard(baseDisq, 0, "SA") as EngineResult.Success).state
+        val revDisq = (CourtPieceEngine.revealTrump(leadDisq, 1) as EngineResult.Success).state
+        assertEquals(GamePhase.HAND_FINISHED, revDisq.phase)
+        assertEquals(HandOutcome.DISQUALIFIED_TRUMP_REVEAL, revDisq.lastHandSummary?.outcome)
+
+        // Case B: 2 opponents (Seats 0, 2) hold 0 CLUBS, but 1 opponent (Seat 4) holds 1 CLUB -> continues!
+        val baseContinue = baseDisq.copy(
+            hands = baseDisq.hands + (4 to listOf(card(CardSuit.SPADES, "J"), card(CardSuit.CLUBS, "9")))
+        )
+        val leadCont = (CourtPieceEngine.playCard(baseContinue, 0, "SA") as EngineResult.Success).state
+        val revCont = (CourtPieceEngine.revealTrump(leadCont, 1) as EngineResult.Success).state
+        assertEquals(GamePhase.TRICK_PLAYING, revCont.phase)
+        assertTrue(revCont.trumpRevealed)
+        assertTrue(revCont.revealedThisTrickByCaller)
+        assertNull(revCont.lastHandSummary)
+    }
+
+    @Test
+    fun trumpRevealChecksCompletedTricksAndCurrentHandsAndExcludesCurrentTrick() {
+        // Subcase 1: Opponents hold 0 HEARTS now, but an opponent played H9 in a completed trick earlier -> hand continues!
+        val stateWithCompletedTrickHistory = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 1,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.HEARTS,
+            trumpRevealed = false,
+            teamATricks = 1,
+            completedTricks = listOf(
+                listOf(
+                    TrickCard(seatIndex = 0, card = card(CardSuit.DIAMONDS, "A")),
+                    TrickCard(seatIndex = 1, card = card(CardSuit.HEARTS, "9")), // Opponent played Hearts in completed trick
+                    TrickCard(seatIndex = 2, card = card(CardSuit.DIAMONDS, "8")),
+                    TrickCard(seatIndex = 3, card = card(CardSuit.DIAMONDS, "7"))
+                )
+            ),
+            hands = mapOf(
+                0 to listOf(card(CardSuit.HEARTS, "K"), card(CardSuit.CLUBS, "7")), // Void in Spades
+                1 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.CLUBS, "8")),
+                2 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.CLUBS, "9")),
+                3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.DIAMONDS, "10"))
+            )
+        )
+        var s1 = (CourtPieceEngine.playCard(stateWithCompletedTrickHistory, 1, "SA") as EngineResult.Success).state
+        s1 = (CourtPieceEngine.playCard(s1, 2, "S9") as EngineResult.Success).state
+        s1 = (CourtPieceEngine.playCard(s1, 3, "S10") as EngineResult.Success).state
+        val rev1 = (CourtPieceEngine.revealTrump(s1, 0) as EngineResult.Success).state
+        assertEquals(GamePhase.TRICK_PLAYING, rev1.phase)
+        assertTrue(rev1.trumpRevealed)
+
+        // Subcase 2: Opponent led HEARTS A in the unfinished currentTrick and holds no more HEARTS
+        // and played zero Hearts in completedTricks -> currentTrick is excluded so hand disqualifies!
+        val stateWithCurrentTrickHistory = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 1,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.HEARTS,
+            trumpRevealed = false,
+            normalPenaltyA = 3,
+            normalPenaltyB = 5,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.CLUBS, "A"), card(CardSuit.SPADES, "7")), // Void in Hearts
+                1 to listOf(card(CardSuit.HEARTS, "A"), card(CardSuit.SPADES, "8")), // Opponent's last Heart played in currentTrick
+                2 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.DIAMONDS, "9")),
+                3 to listOf(card(CardSuit.DIAMONDS, "10"), card(CardSuit.CLUBS, "8"))
+            )
+        )
+        var s2 = (CourtPieceEngine.playCard(stateWithCurrentTrickHistory, 1, "HA") as EngineResult.Success).state
+        s2 = (CourtPieceEngine.playCard(s2, 2, "D9") as EngineResult.Success).state
+        s2 = (CourtPieceEngine.playCard(s2, 3, "D10") as EngineResult.Success).state
+        val rev2 = (CourtPieceEngine.revealTrump(s2, 0) as EngineResult.Success).state
+        assertEquals(GamePhase.HAND_FINISHED, rev2.phase)
+        assertEquals(HandOutcome.DISQUALIFIED_TRUMP_REVEAL, rev2.lastHandSummary?.outcome)
+        assertEquals(3, rev2.normalPenaltyA)
+        assertEquals(5, rev2.normalPenaltyB)
+        assertEquals(0, rev2.lastHandSummary?.normalPenaltyDeltaA)
+        assertEquals(0, rev2.lastHandSummary?.normalPenaltyDeltaB)
+    }
+
+    @Test
+    fun jokerTrumpIsExcludedFromDisqualificationAndHiddenOpponentHandsDeferCheck() {
+        // 1. Revealing Joker as hidden trump MUST NOT trigger Trump Disqualification
+        val jokerTrumpState = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 0,
+            bidderSeatIndex = 1,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.JOKER,
+            trumpRevealed = false,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.DIAMONDS, "7")),
+                1 to listOf(card(CardSuit.CLUBS, "K"), joker()),
+                2 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.DIAMONDS, "8")),
+                3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.DIAMONDS, "9"))
+            )
+        )
+        val afterLead = (CourtPieceEngine.playCard(jokerTrumpState, 0, "SA") as EngineResult.Success).state
+        val jokerRevealed = (CourtPieceEngine.revealTrump(afterLead, 1) as EngineResult.Success).state
+        assertEquals(GamePhase.TRICK_PLAYING, jokerRevealed.phase)
+        assertTrue(jokerRevealed.trumpRevealed)
+        assertNull(jokerRevealed.lastHandSummary)
+
+        // 2. When opponent hands contain HIDDEN_* placeholder cards (online sanitized view),
+        // revealTrump does not falsely disqualify locally.
+        val maskedOpponentState = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 0,
+            bidderSeatIndex = 1,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.HEARTS,
+            trumpRevealed = false,
+            hands = mapOf(
+                0 to listOf(card(CardSuit.SPADES, "A"), PlayingCard(id = "HIDDEN_0_0", suit = CardSuit.NONE.name, rank = "?", joker = false)),
+                1 to listOf(card(CardSuit.CLUBS, "K"), card(CardSuit.HEARTS, "9")),
+                2 to listOf(card(CardSuit.SPADES, "9"), PlayingCard(id = "HIDDEN_2_0", suit = CardSuit.NONE.name, rank = "?", joker = false)),
+                3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.DIAMONDS, "9"))
+            )
+        )
+        val afterMaskedLead = (CourtPieceEngine.playCard(maskedOpponentState, 0, "SA") as EngineResult.Success).state
+        val maskedRevealed = (CourtPieceEngine.revealTrump(afterMaskedLead, 1) as EngineResult.Success).state
+        assertEquals(GamePhase.TRICK_PLAYING, maskedRevealed.phase)
+        assertTrue(maskedRevealed.trumpRevealed)
+        assertNull(maskedRevealed.lastHandSummary)
+    }
+
+    @Test
+    fun trumpPickerUsesSecondDistributionThreeCardsAndReservesPickedCardFor4PAnd6P() {
+        for (playerCount in listOf(4, 6)) {
+            val seats = if (playerCount == 4) seats4() else seats6()
+            val deck = CourtPieceEngine.buildDeck(playerCount)
+            var state = CourtPieceEngine.startNewMatch(seats, initialDealerSeatIndex = 0, deck = deck)
+
+            // Seat 1 bids 5; others pass -> TRUMP_SELECTION on Seat 1
+            state = (CourtPieceEngine.submitAuctionBid(state, 1, BidLevel.FIVE) as EngineResult.Success).state
+            for (offset in 1 until playerCount) {
+                val seat = (1 + offset) % playerCount
+                state = (CourtPieceEngine.submitAuctionBid(state, seat, null) as EngineResult.Success).state
+            }
+            assertEquals(GamePhase.TRUMP_SELECTION, state.phase)
+            assertEquals(1, state.highestBidderSeatIndex)
+
+            // Compute expected 3-card second distribution for seat 1 (first round-robin slot after dealer 0)
+            val expectedSecondThree = listOf(
+                state.undealtDeck[0],
+                state.undealtDeck[playerCount],
+                state.undealtDeck[playerCount * 2]
+            )
+
+            // Selector picks "TRUMP - PICK FROM 3 CARDS"
+            state = (CourtPieceEngine.startTrumpPickerSelection(state, 1) as EngineResult.Success).state
+            assertEquals(GamePhase.TRUMP_PICKER_SELECTION, state.phase)
+            assertEquals(1, state.bidderSeatIndex)
+            assertTrue(state.usedTrumpPicker)
+            assertEquals(1, state.currentTurnSeatIndex)
+            assertEquals(5, state.handForSeat(1).size)
+            assertEquals(expectedSecondThree, state.trumpPickerCandidates)
+            for (s in 0 until playerCount) {
+                if (s != 1) assertEquals(8, state.handForSeat(s).size)
+            }
+
+            // Pick index 1 card -> reserved as pickedTrumpCard; other 2 cards enter selector's hand (7 cards)
+            val chosen = expectedSecondThree[1]
+            state = (CourtPieceEngine.pickTrumpFromThreeCards(state, 1, 1) as EngineResult.Success).state
+            assertEquals(GamePhase.NARESH_COURT_DECISION, state.phase)
+            assertEquals(7, state.handForSeat(1).size)
+            assertEquals(chosen, state.pickedTrumpCard)
+            assertTrue(state.trumpPickerCandidates.isEmpty())
+            assertFalse(state.handForSeat(1).any { it.id == chosen.id })
+            assertTrue(state.handForSeat(1).any { it.id == expectedSecondThree[0].id })
+            assertTrue(state.handForSeat(1).any { it.id == expectedSecondThree[2].id })
+            val expectedTrump = if (chosen.joker) TrumpOption.JOKER else TrumpOption.fromRaw(chosen.suit)
+            assertEquals(expectedTrump, state.hiddenTrump)
+        }
+    }
+
+    @Test
+    fun trumpPickerJokerCountsForNareshCourtReturnsCardOnNcOrReservesOnPass() {
+        // Put Joker in seat 1's second distribution (at deck index 20, first card dealt in round 6)
+        val nonJokerDeck = CourtPieceEngine.buildDeck(4).filterNot { it.joker }
+        val orderedDeck = nonJokerDeck.take(20) + joker() + nonJokerDeck.drop(20)
+        var state = CourtPieceEngine.startNewMatch(seats4(), initialDealerSeatIndex = 0, deck = orderedDeck)
+
+        // Seat 1 bids 5; others pass
+        state = (CourtPieceEngine.submitAuctionBid(state, 1, BidLevel.FIVE) as EngineResult.Success).state
+        state = (CourtPieceEngine.submitAuctionBid(state, 2, null) as EngineResult.Success).state
+        state = (CourtPieceEngine.submitAuctionBid(state, 3, null) as EngineResult.Success).state
+        state = (CourtPieceEngine.submitAuctionBid(state, 0, null) as EngineResult.Success).state
+
+        state = (CourtPieceEngine.startTrumpPickerSelection(state, 1) as EngineResult.Success).state
+        assertTrue(state.trumpPickerCandidates[0].joker)
+
+        // Seat 1 picks the Joker (candidate 0)
+        val pickedJokerState = (CourtPieceEngine.pickTrumpFromThreeCards(state, 1, 0) as EngineResult.Success).state
+        assertEquals(GamePhase.NARESH_COURT_DECISION, pickedJokerState.phase)
+        assertEquals(1, pickedJokerState.jokerHolderSeatIndex)
+        assertEquals(7, pickedJokerState.handForSeat(1).size)
+        assertEquals(TrumpOption.JOKER, pickedJokerState.hiddenTrump)
+
+        // Case A: Choosing Naresh Court returns Joker back to selector's hand (8 cards) & cancels Trump Picker
+        val ncDeclared = (CourtPieceEngine.decideNareshCourt(pickedJokerState, 1, chooseNareshCourt = true) as EngineResult.Success).state
+        assertEquals(GamePhase.TRICK_PLAYING, ncDeclared.phase)
+        assertTrue(ncDeclared.isNareshCourt)
+        assertFalse(ncDeclared.usedTrumpPicker)
+        assertNull(ncDeclared.pickedTrumpCard)
+        assertEquals(TrumpOption.NONE, ncDeclared.hiddenTrump)
+        assertEquals(8, ncDeclared.handForSeat(1).size)
+        assertTrue(ncDeclared.handForSeat(1).any { it.joker })
+
+        // Case B: Choosing Pass keeps Joker reserved in Trump deck as Joker Trump
+        val ncPassed = (CourtPieceEngine.decideNareshCourt(pickedJokerState, 1, chooseNareshCourt = false) as EngineResult.Success).state
+        assertEquals(GamePhase.TRICK_PLAYING, ncPassed.phase)
+        assertFalse(ncPassed.isNareshCourt)
+        assertTrue(ncPassed.usedTrumpPicker)
+        assertNotNull(ncPassed.pickedTrumpCard)
+        assertTrue(ncPassed.pickedTrumpCard!!.joker)
+        assertEquals(TrumpOption.JOKER, ncPassed.hiddenTrump)
+        assertEquals(7, ncPassed.handForSeat(1).size)
+        assertFalse(ncPassed.handForSeat(1).any { it.joker })
+
+        // Case C: Non-selector Joker holder choosing NC returns selector's suit card back to 8 cards too
+        val nonCollidingCandidates = nonJokerDeck.filter { c ->
+            state.handForSeat(1).none { it.id == c.id }
+        }.take(3)
+        val nonJokerCardPicked = (CourtPieceEngine.pickTrumpFromThreeCards(
+            state.copy(
+                trumpPickerCandidates = nonCollidingCandidates,
+                hands = state.hands + (2 to (state.handForSeat(2).dropLast(1) + joker()))
+            ),
+            1,
+            0
+        ) as EngineResult.Success).state
+        assertEquals(2, nonJokerCardPicked.jokerHolderSeatIndex)
+        assertEquals(7, nonJokerCardPicked.handForSeat(1).size)
+        val otherDeclaredNc = (CourtPieceEngine.decideNareshCourt(nonJokerCardPicked, 2, chooseNareshCourt = true) as EngineResult.Success).state
+        assertEquals(8, otherDeclaredNc.handForSeat(1).size)
+        assertTrue(otherDeclaredNc.handForSeat(1).any { it.id == nonCollidingCandidates[0].id })
+        assertFalse(otherDeclaredNc.usedTrumpPicker)
+        assertNull(otherDeclaredNc.pickedTrumpCard)
+    }
+
+    @Test
+    fun trumpPickerManualRevealEvaluatesRule1ReturnsCardOnceAndEvaluatesDeferredEarlyFailure() {
+        val reserved = card(CardSuit.HEARTS, "Q")
+        // Seat 0 Team A bid 5, needs 5 tricks. Currently Team B already has 4 tricks -> target 5 is impossible!
+        // Early failure MUST stay suppressed while Trump Picker is unrevealed.
+        val base = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 1,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.HEARTS,
+            trumpRevealed = false,
+            usedTrumpPicker = true,
+            pickedTrumpCard = reserved,
+            teamATricks = 0,
+            teamBTricks = 4,
+            completedTricks = List(4) {
+                listOf(
+                    TrickCard(seatIndex = 0, card = card(CardSuit.CLUBS, "${7 + it}")),
+                    TrickCard(seatIndex = 1, card = card(CardSuit.CLUBS, "${10 - it}".let { r -> if (r == "10") "K" else "A" }))
+                )
+            },
+            hands = mapOf(
+                0 to listOf(card(CardSuit.DIAMONDS, "7"), card(CardSuit.DIAMONDS, "8")), // Void in Spades; currently 2 cards, +1 reserved = 3 remaining
+                1 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.HEARTS, "10"), card(CardSuit.CLUBS, "A")), // Holds H10 -> Rule 1 passes
+                2 to listOf(card(CardSuit.SPADES, "9"), card(CardSuit.DIAMONDS, "9"), card(CardSuit.CLUBS, "Q")),
+                3 to listOf(card(CardSuit.SPADES, "10"), card(CardSuit.DIAMONDS, "10"), card(CardSuit.CLUBS, "J"))
+            )
+        )
+        var s = (CourtPieceEngine.playCard(base, 1, "SA") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 2, "S9") as EngineResult.Success).state
+        s = (CourtPieceEngine.playCard(s, 3, "S10") as EngineResult.Success).state
+        assertEquals(GamePhase.TRICK_PLAYING, s.phase)
+
+        // Manual reveal by void Seat 0 -> enters 2-second TRUMP_PICKER_REVEAL lock, card still NOT in hand yet
+        val revealing = (CourtPieceEngine.revealTrump(s, 0) as EngineResult.Success).state
+        assertEquals(GamePhase.TRUMP_PICKER_REVEAL, revealing.phase)
+        assertTrue(revealing.trumpRevealed)
+        assertEquals(reserved, revealing.revealedPickerCard)
+        assertEquals(2, revealing.handForSeat(0).size)
+        assertTrue(CourtPieceEngine.playCard(revealing, 0, "D7") is EngineResult.InvalidMove)
+
+        // Complete 2-second reveal -> card returns to Seat 0 once (3 cards) AND deferred early failure now fires cleanly!
+        val completed = (CourtPieceEngine.completeTrumpPickerReveal(revealing) as EngineResult.Success).state
+        assertEquals(GamePhase.HAND_FINISHED, completed.phase)
+        assertEquals(HandOutcome.BID_FAILED_EARLY, completed.lastHandSummary?.outcome)
+        assertEquals(3, completed.handForSeat(0).size)
+        assertEquals(1, completed.handForSeat(0).count { it.id == reserved.id })
+        assertNull(completed.revealedPickerCard)
+        assertNull(completed.pickedTrumpCard)
+
+        // Calling completeTrumpPickerReveal a second time cannot duplicate the card
+        assertTrue(CourtPieceEngine.completeTrumpPickerReveal(completed) is EngineResult.InvalidMove)
+
+        // Also verify disqualification preserves revealedPickerCard without returning it to hand
+        val disqState = base.copy(
+            hands = base.hands + (1 to listOf(card(CardSuit.SPADES, "A"), card(CardSuit.CLUBS, "K"), card(CardSuit.CLUBS, "A")))
+        )
+        var d = (CourtPieceEngine.playCard(disqState, 1, "SA") as EngineResult.Success).state
+        d = (CourtPieceEngine.playCard(d, 2, "S9") as EngineResult.Success).state
+        d = (CourtPieceEngine.playCard(d, 3, "S10") as EngineResult.Success).state
+        val disqRev = (CourtPieceEngine.revealTrump(d, 0) as EngineResult.Success).state
+        assertEquals(GamePhase.HAND_FINISHED, disqRev.phase)
+        assertEquals(HandOutcome.DISQUALIFIED_TRUMP_REVEAL, disqRev.lastHandSummary?.outcome)
+        assertEquals(reserved, disqRev.revealedPickerCard)
+        assertEquals(2, disqRev.handForSeat(0).size)
+        assertFalse(disqRev.handForSeat(0).any { it.id == reserved.id })
+    }
+
+    @Test
+    fun trick8JokerNeverLeadsAppliesFinalJokerDisqualificationWhileFollowAutoPlaysCleanly() {
+        // Case A: Selector Seat 0 has 0 cards remaining and reserved Joker -> wins Trick 7 to LEAD Trick 8.
+        // Joker can NEVER be led: do NOT auto-lead Joker; apply Final-Card Joker Disqualification immediately!
+        val leadBase = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 1,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.JOKER,
+            trumpRevealed = false,
+            usedTrumpPicker = true,
+            pickedTrumpCard = joker(),
+            teamATricks = 5,
+            teamBTricks = 1,
+            normalPenaltyA = 2,
+            normalPenaltyB = 4,
+            completedTricks = List(6) {
+                listOf(TrickCard(seatIndex = 0, card = card(CardSuit.DIAMONDS, "${7 + it}")))
+            },
+            currentTrick = listOf(
+                TrickCard(seatIndex = 2, card = card(CardSuit.CLUBS, "9")),
+                TrickCard(seatIndex = 3, card = card(CardSuit.CLUBS, "10")),
+                TrickCard(seatIndex = 0, card = card(CardSuit.CLUBS, "A"))
+            ),
+            hands = mapOf(
+                0 to emptyList(), // Selector just played 7th card (CA) to win Trick 7
+                1 to listOf(card(CardSuit.CLUBS, "7"), card(CardSuit.SPADES, "8")),
+                2 to listOf(card(CardSuit.SPADES, "9")),
+                3 to listOf(card(CardSuit.SPADES, "10"))
+            )
+        )
+        val afterTrick7 = (CourtPieceEngine.playCard(leadBase, 1, "C7") as EngineResult.Success).state
+        assertEquals(GamePhase.HAND_FINISHED, afterTrick7.phase)
+        assertEquals(HandOutcome.DISQUALIFIED_FINAL_JOKER, afterTrick7.lastHandSummary?.outcome)
+        assertTrue(afterTrick7.trumpRevealed)
+        assertNull(afterTrick7.pickedTrumpCard)
+        assertNull(afterTrick7.revealedPickerCard)
+        assertFalse(afterTrick7.trumpPickerAutoPlayOnReturn)
+        assertEquals(2, afterTrick7.normalPenaltyA)
+        assertEquals(4, afterTrick7.normalPenaltyB)
+
+        // Direct validation must also reject leading Trick 8 with Joker even when allowForcedTrick8AutoPlay = true
+        val hypotheticalLead = leadBase.copy(
+            currentTrick = emptyList(),
+            currentTurnSeatIndex = 0,
+            hands = leadBase.hands + (0 to listOf(joker()))
+        )
+        assertEquals(
+            CourtPieceEngine.INVALID_JOKER_LEAD_MESSAGE,
+            CourtPieceEngine.validateCardPlay(hypotheticalLead, 0, joker(), allowForcedTrick8AutoPlay = true)
+        )
+
+        // Case B: Another player leads Trick 8 before 0-card selector's turn -> auto-reveals and auto-plays
+        // reserved Joker when selector's turn arrives, exempt from normal Joker-reveal restriction.
+        val followBase = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 1,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.JOKER,
+            trumpRevealed = false,
+            usedTrumpPicker = true,
+            pickedTrumpCard = joker(),
+            teamATricks = 5,
+            teamBTricks = 2,
+            completedTricks = List(7) {
+                listOf(TrickCard(seatIndex = 1, card = card(CardSuit.DIAMONDS, "${7 + it}")))
+            },
+            hands = mapOf(
+                0 to emptyList(),
+                1 to listOf(card(CardSuit.SPADES, "A")),
+                2 to listOf(card(CardSuit.SPADES, "9")),
+                3 to listOf(card(CardSuit.SPADES, "10"))
+            )
+        )
+        var f = (CourtPieceEngine.playCard(followBase, 1, "SA") as EngineResult.Success).state
+        f = (CourtPieceEngine.playCard(f, 2, "S9") as EngineResult.Success).state
+        f = (CourtPieceEngine.playCard(f, 3, "S10") as EngineResult.Success).state
+        assertEquals(GamePhase.TRUMP_PICKER_REVEAL, f.phase)
+        assertTrue(f.trumpPickerAutoPlayOnReturn)
+        assertTrue(f.revealedPickerCard!!.joker)
+
+        val finishedFollow = (CourtPieceEngine.completeTrumpPickerReveal(f) as EngineResult.Success).state
+        assertEquals(GamePhase.HAND_FINISHED, finishedFollow.phase)
+        assertEquals(HandOutcome.BID_SUCCEEDED, finishedFollow.lastHandSummary?.outcome)
+        assertEquals(6, finishedFollow.teamATricks)
+
+        // Case C: Non-selector Seat 1 holds only Joker to lead Trick 8 while Seat 0 still has hidden suit Trump Picker card
+        val nonSelectorJokerLeadBase = leadBase.copy(
+            hiddenTrump = TrumpOption.HEARTS,
+            pickedTrumpCard = card(CardSuit.HEARTS, "K"),
+            currentTrick = listOf(
+                TrickCard(seatIndex = 2, card = card(CardSuit.CLUBS, "9")),
+                TrickCard(seatIndex = 3, card = card(CardSuit.CLUBS, "10")),
+                TrickCard(seatIndex = 0, card = card(CardSuit.CLUBS, "7"))
+            ),
+            hands = mapOf(
+                0 to emptyList(),
+                1 to listOf(card(CardSuit.CLUBS, "A"), joker()), // Seat 1 wins Trick 7, leaving only [Joker] to lead Trick 8
+                2 to listOf(card(CardSuit.SPADES, "9")),
+                3 to listOf(card(CardSuit.SPADES, "10"))
+            )
+        )
+        val afterNonSelectorTrick7 = (CourtPieceEngine.playCard(nonSelectorJokerLeadBase, 1, "CA") as EngineResult.Success).state
+        assertEquals(GamePhase.HAND_FINISHED, afterNonSelectorTrick7.phase)
+        assertEquals(HandOutcome.DISQUALIFIED_FINAL_JOKER, afterNonSelectorTrick7.lastHandSummary?.outcome)
+        assertEquals(1, afterNonSelectorTrick7.currentTurnSeatIndex)
+    }
+
+    @Test
+    fun trick8AutoRevealNormalSuitEvaluatesRule1AndExcludesTrick8CurrentTrick() {
+        val reserved = card(CardSuit.HEARTS, "K")
+        // Trick 8: Opponent Seat 1 plays their ONLY Heart (HA) in Trick 8 currentTrick, and no Hearts were in completedTricks!
+        // Rule 1 must exclude currentTrick -> disqualify on auto-reveal with 0 points, preserving HK for 2s display!
+        val disqTrick8 = CourtPieceGameState(
+            playerCount = 4,
+            seats = seats4(),
+            phase = GamePhase.TRICK_PLAYING,
+            currentTurnSeatIndex = 1,
+            bidderSeatIndex = 0,
+            finalBid = BidLevel.FIVE,
+            finalBidTarget = 5,
+            hiddenTrump = TrumpOption.HEARTS,
+            trumpRevealed = false,
+            usedTrumpPicker = true,
+            pickedTrumpCard = reserved,
+            teamATricks = 5,
+            teamBTricks = 2,
+            normalPenaltyA = 2,
+            normalPenaltyB = 4,
+            completedTricks = List(7) {
+                listOf(TrickCard(seatIndex = 1, card = card(CardSuit.CLUBS, "${7 + it}")))
+            },
+            hands = mapOf(
+                0 to emptyList(),
+                1 to listOf(card(CardSuit.HEARTS, "A")), // Last Heart played in unfinished Trick 8!
+                2 to listOf(card(CardSuit.SPADES, "9")),
+                3 to listOf(card(CardSuit.SPADES, "10"))
+            )
+        )
+        var d = (CourtPieceEngine.playCard(disqTrick8, 1, "HA") as EngineResult.Success).state
+        d = (CourtPieceEngine.playCard(d, 2, "S9") as EngineResult.Success).state
+        d = (CourtPieceEngine.playCard(d, 3, "S10") as EngineResult.Success).state
+        assertEquals(GamePhase.HAND_FINISHED, d.phase)
+        assertEquals(HandOutcome.DISQUALIFIED_TRUMP_REVEAL, d.lastHandSummary?.outcome)
+        assertEquals(reserved, d.revealedPickerCard)
+        assertEquals(2, d.normalPenaltyA)
+        assertEquals(4, d.normalPenaltyB)
+        assertEquals(3, d.currentTrick.size) // HK was never played into Trick 8
+
+        // Conversely, if opponent Seat 3 played a Heart in completedTricks -> Trick 8 auto-reveal continues and plays HK cleanly!
+        val passTrick8 = disqTrick8.copy(
+            completedTricks = listOf(
+                listOf(TrickCard(seatIndex = 3, card = card(CardSuit.HEARTS, "9")))
+            ) + disqTrick8.completedTricks.drop(1),
+            hands = disqTrick8.hands + (1 to listOf(card(CardSuit.HEARTS, "7")))
+        )
+        var p = (CourtPieceEngine.playCard(passTrick8, 1, "H7") as EngineResult.Success).state
+        p = (CourtPieceEngine.playCard(p, 2, "S9") as EngineResult.Success).state
+        p = (CourtPieceEngine.playCard(p, 3, "S10") as EngineResult.Success).state
+        assertEquals(GamePhase.TRUMP_PICKER_REVEAL, p.phase)
+        assertTrue(p.trumpPickerAutoPlayOnReturn)
+        val completedPass = (CourtPieceEngine.completeTrumpPickerReveal(p) as EngineResult.Success).state
+        assertEquals(GamePhase.HAND_FINISHED, completedPass.phase)
+        assertEquals(HandOutcome.BID_SUCCEEDED, completedPass.lastHandSummary?.outcome)
+        assertEquals(6, completedPass.teamATricks) // HK trumps H7!
     }
 }

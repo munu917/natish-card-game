@@ -13,11 +13,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.core.content.FileProvider
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -71,6 +74,7 @@ import com.example.data.auth.verifyPersistedSession
 import com.example.data.model.UiState
 import com.example.data.network.NetworkMonitor
 import com.example.data.repository.CourtPieceRepository
+import com.example.ui.components.PalaceCardRoomBackground
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BrandingSplashScreen
 import com.example.ui.screens.GameTableScreen
@@ -84,9 +88,7 @@ import com.example.ui.screens.UpdateErrorDialog
 import com.example.ui.screens.WaitingRoomScreen
 import com.example.ui.theme.CourtPieceTheme
 import com.example.ui.theme.CreamText
-import com.example.ui.theme.EmeraldAbyss
 import com.example.ui.theme.EmeraldDeep
-import com.example.ui.theme.EmeraldFelt
 import com.example.ui.theme.GoldChampagne
 import com.example.ui.theme.GoldRoyal
 import com.example.ui.theme.MutedSage
@@ -369,23 +371,21 @@ private fun StartupAuthLoadingScreen() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(EmeraldAbyss, EmeraldDeep, EmeraldFelt, EmeraldAbyss)
-                )
-            )
-            .windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag("startup_auth_loading_screen"),
         contentAlignment = Alignment.Center
     ) {
+        PalaceCardRoomBackground(dimmedForMenus = true)
+
         Column(
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = EmeraldDeep,
-                shadowElevation = 8.dp,
+                border = BorderStroke(1.5.dp, GoldRoyal),
+                shadowElevation = 10.dp,
                 modifier = Modifier.size(96.dp)
             ) {
                 Image(
@@ -433,7 +433,23 @@ private fun AuthenticatedNavHost(
 
     NavHost(
         navController = navController,
-        startDestination = ROUTE_LOBBY
+        startDestination = ROUTE_LOBBY,
+        enterTransition = {
+            fadeIn(animationSpec = tween(260, easing = FastOutSlowInEasing)) +
+                slideInHorizontally(animationSpec = tween(260, easing = FastOutSlowInEasing)) { it / 14 }
+        },
+        exitTransition = {
+            fadeOut(animationSpec = tween(200)) +
+                slideOutHorizontally(animationSpec = tween(220)) { -it / 16 }
+        },
+        popEnterTransition = {
+            fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)) +
+                slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -it / 14 }
+        },
+        popExitTransition = {
+            fadeOut(animationSpec = tween(200)) +
+                slideOutHorizontally(animationSpec = tween(220)) { it / 14 }
+        }
     ) {
         composable(ROUTE_LOBBY) {
             val lobbyViewModel: LobbyViewModel = viewModel(

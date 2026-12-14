@@ -34,8 +34,11 @@ enum class TrumpOption(val suit: CardSuit, val label: String) {
 enum class GamePhase {
     NORMAL_AUCTION,
     TRUMP_SELECTION,
+    TRUMP_PICKER_SELECTION,
     NARESH_COURT_DECISION,
     TRICK_PLAYING,
+    TRUMP_REVEAL_CHECK,
+    TRUMP_PICKER_REVEAL,
     MID_HAND_BIDDING,
     HAND_FINISHED,
     MATCH_OVER;
@@ -51,7 +54,8 @@ enum class HandOutcome {
     BID_SUCCEEDED,
     BID_FAILED,
     BID_FAILED_EARLY,
-    DISQUALIFIED_FINAL_JOKER
+    DISQUALIFIED_FINAL_JOKER,
+    DISQUALIFIED_TRUMP_REVEAL
 }
 
 data class HandSummary(
@@ -91,9 +95,15 @@ data class CourtPieceGameState(
     val hiddenTrump: TrumpOption = TrumpOption.NONE,
     val trumpRevealed: Boolean = false,
     val revealedThisTrickByCaller: Boolean = false,
+    val usedTrumpPicker: Boolean = false,
+    val trumpPickerCandidates: List<PlayingCard> = emptyList(),
+    val pickedTrumpCard: PlayingCard? = null,
+    val revealedPickerCard: PlayingCard? = null,
+    val trumpPickerAutoPlayOnReturn: Boolean = false,
     val isNareshCourt: Boolean = false,
     val currentTrick: List<TrickCard> = emptyList(),
     val lastCompletedTrick: List<TrickCard> = emptyList(),
+    val completedTricks: List<List<TrickCard>> = emptyList(),
     val lastTrickWinnerSeatIndex: Int? = null,
     val teamATricks: Int = 0,
     val teamBTricks: Int = 0,

@@ -39,8 +39,13 @@ service cloud.firestore {
     }
 
     function callerHasJoker(roomId, uid) {
-      return exists(/databases/$(database)/documents/rooms/$(roomId)/playerHands/$(uid)) &&
-             get(/databases/$(database)/documents/rooms/$(roomId)/playerHands/$(uid)).data.hasJoker == true;
+      return (
+        exists(/databases/$(database)/documents/rooms/$(roomId)/playerHands/$(uid)) &&
+        get(/databases/$(database)/documents/rooms/$(roomId)/playerHands/$(uid)).data.hasJoker == true
+      ) || (
+        exists(/databases/$(database)/documents/rooms/$(roomId)/trumpSecret/$(uid)) &&
+        get(/databases/$(database)/documents/rooms/$(roomId)/trumpSecret/$(uid)).data.pickedCardIsJoker == true
+      );
     }
 
     function isValidUserProfile(data) {
@@ -79,9 +84,10 @@ service cloud.firestore {
              data.playerCount in [4, 6] &&
              data.status in ['WAITING', 'PLAYING', 'FINISHED'] &&
              data.phase in [
-               'LOBBY', 'NORMAL_AUCTION', 'TRUMP_SELECTION', 'DEAL_REMAINING_3',
-               'REDEAL_NEEDED', 'NARESH_COURT_DECISION', 'TRICK_PLAYING',
-               'MID_HAND_BIDDING', 'HAND_FINISHED', 'MATCH_OVER'
+               'LOBBY', 'NORMAL_AUCTION', 'TRUMP_SELECTION', 'TRUMP_PICKER_SELECTION',
+               'DEAL_REMAINING_3', 'REDEAL_NEEDED', 'NARESH_COURT_DECISION', 'NARESH_COURT_RESTORE',
+               'TRICK_PLAYING', 'MID_HAND_BIDDING', 'TRUMP_REVEAL_CHECK',
+               'TRICK_8_PICKER_AUTO_REVEAL', 'TRUMP_PICKER_REVEAL', 'HAND_FINISHED', 'MATCH_OVER'
              ] &&
              data.direction == 'ANTICLOCKWISE' &&
              data.memberUids is list &&
@@ -98,6 +104,9 @@ service cloud.firestore {
              data.currentTurnSeatIndex < data.playerCount &&
              data.trumpSuit in ['NONE', 'SPADES', 'HEARTS', 'DIAMONDS', 'CLUBS', 'JOKER'] &&
              data.trumpRevealed is bool &&
+             (!('usedTrumpPicker' in data) || data.usedTrumpPicker is bool) &&
+             (!('trumpPickerAutoPlayOnReturn' in data) || data.trumpPickerAutoPlayOnReturn is bool) &&
+             (!('revealedPickerCard' in data) || data.revealedPickerCard == null || data.revealedPickerCard is map) &&
              data.nareshCourt is bool &&
              data.normalPenaltyA is int && data.normalPenaltyA >= 0 &&
              data.normalPenaltyB is int && data.normalPenaltyB >= 0 &&
@@ -130,6 +139,9 @@ service cloud.firestore {
       return isValidId(data.roomId) &&
              isValidId(data.callerUid) &&
              data.trumpOption in ['NONE', 'SPADES', 'HEARTS', 'DIAMONDS', 'CLUBS', 'JOKER'] &&
+             (!('pickerCandidates' in data) || (data.pickerCandidates is list && data.pickerCandidates.size() <= 3)) &&
+             (!('pickedCard' in data) || data.pickedCard == null || data.pickedCard is map) &&
+             (!('pickedCardIsJoker' in data) || data.pickedCardIsJoker is bool) &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
     }
@@ -251,68 +263,113 @@ service cloud.firestore {
                        isValidRoom(incoming()) &&
                        existsAfter(/databases/$(database)/documents/roomCodes/$(incoming().roomCode));
 
+      function canUpdateRoom(roomId, req, res, uid) {
+        let changed = req.diff(res).affectedKeys();
+        return (
+          // 1: Host manages waiting room, dealing transitions, next-hand start, or closing room
+          (
+            res.hostUid == uid &&
+            (
+              res.status == 'WAITING' ||
+              res.phase in ['LOBBY', 'DEAL_REMAINING_3', 'REDEAL_NEEDED', 'HAND_FINISHED', 'MATCH_OVER'] ||
+              req.status == 'FINISHED'
+            )
+          ) ||
+          // 2: Authenticated user joins an open WAITING room
+          (
+            res.status == 'WAITING' &&
+            !(uid in res.memberUids) &&
+            res.memberUids.size() < res.playerCount &&
+            changed.hasOnly(['memberUids', 'seats', 'connectionStates', 'heartbeats', 'updatedAt']) &&
+            uid in req.memberUids &&
+            req.memberUids.size() == res.memberUids.size() + 1 &&
+            req.memberUids.hasAll(res.memberUids) &&
+            req.connectionStates.diff(res.connectionStates).affectedKeys().hasOnly([uid]) &&
+            req.heartbeats.diff(res.heartbeats).affectedKeys().hasOnly([uid])
+          ) ||
+          // 3: Seated member updates own presence, ready toggle, or leaves
+          (
+            uid in res.memberUids &&
+            changed.hasOnly(['memberUids', 'seats', 'connectionStates', 'heartbeats', 'updatedAt']) &&
+            res.memberUids.hasAll(req.memberUids) &&
+            req.connectionStates.diff(res.connectionStates).affectedKeys().hasOnly([uid]) &&
+            req.heartbeats.diff(res.heartbeats).affectedKeys().hasOnly([uid])
+          ) ||
+          // 4: Validated in-game action by authorized player (turn owner, bidder, or Joker holder)
+          (
+            res.status == 'PLAYING' &&
+            uid in res.memberUids &&
+            !changed.hasAny([
+              'roomCode', 'roomName', 'hostUid', 'playerCount', 'direction',
+              'createdAt', 'memberUids', 'connectionStates', 'heartbeats', 'status'
+            ]) &&
+            (
+              !res.trumpRevealed ||
+              (req.trumpRevealed == true && req.trumpSuit == res.trumpSuit)
+            ) &&
+            (
+              (res.phase in ['NORMAL_AUCTION', 'TRICK_PLAYING'] && res.currentTurnUid == uid) ||
+              (res.phase in ['TRUMP_SELECTION', 'TRUMP_PICKER_SELECTION', 'TRICK_PLAYING', 'MID_HAND_BIDDING'] && res.bidderUid == uid) ||
+              (res.phase == 'NARESH_COURT_DECISION' && callerHasJoker(roomId, uid)) ||
+              (
+                res.phase == 'NARESH_COURT_RESTORE' &&
+                req.phase == 'TRICK_PLAYING' &&
+                req.usedTrumpPicker == false &&
+                (
+                  res.hostUid == uid ||
+                  (
+                    res.trumpRevealerSeatIndex >= 0 &&
+                    res.trumpRevealerSeatIndex < res.seats.size() &&
+                    res.seats[res.trumpRevealerSeatIndex].uid == uid
+                  )
+                )
+              ) ||
+              (
+                res.phase == 'TRICK_8_PICKER_AUTO_REVEAL' &&
+                (res.bidderUid == uid || res.hostUid == uid) &&
+                (
+                  req.phase in ['TRUMP_REVEAL_CHECK', 'TRUMP_PICKER_REVEAL'] ||
+                  (req.phase == 'HAND_FINISHED' && req.lastHandOutcome == 'DISQUALIFIED_FINAL_JOKER')
+                )
+              ) ||
+              (
+                res.phase == 'TRUMP_PICKER_REVEAL' &&
+                (
+                  res.bidderUid == uid ||
+                  (res.hostUid == uid && res.trumpPickerAutoPlayOnReturn == true)
+                )
+              ) ||
+              (
+                res.phase == 'TRUMP_REVEAL_CHECK' &&
+                req.trumpRevealChecks is map &&
+                changed.hasOnly([
+                  'phase', 'trumpRevealChecks', 'revealedThisTrickByCaller',
+                  'trumpPickerAutoPlayOnReturn',
+                  'lastHandOutcome', 'lastHandMessage', 'statusMessage', 'updatedAt'
+                ]) &&
+                req.phase in ['TRUMP_REVEAL_CHECK', 'TRICK_PLAYING', 'TRUMP_PICKER_REVEAL', 'HAND_FINISHED'] &&
+                (req.phase != 'HAND_FINISHED' || req.lastHandOutcome == 'DISQUALIFIED_TRUMP_REVEAL') &&
+                (
+                  res.hostUid == uid ||
+                  changed.hasOnly(['phase', 'statusMessage', 'updatedAt']) ||
+                  req.trumpRevealChecks.diff(res.trumpRevealChecks).affectedKeys().hasOnly([uid])
+                )
+              )
+            )
+          )
+        );
+      }
+
       allow update: if isSignedIn() &&
                        isValidId(roomId) &&
-                       isValidRoom(incoming()) &&
                        existing().status != 'FINISHED' &&
                        incoming().roomCode == existing().roomCode &&
                        incoming().hostUid == existing().hostUid &&
                        incoming().playerCount == existing().playerCount &&
                        incoming().direction == existing().direction &&
                        incoming().createdAt == existing().createdAt &&
-                       (
-                         // 1: Host manages waiting room, dealing transitions, next-hand start, or closing room
-                         (
-                           existing().hostUid == request.auth.uid &&
-                           (
-                             existing().status == 'WAITING' ||
-                             existing().phase in ['LOBBY', 'DEAL_REMAINING_3', 'REDEAL_NEEDED', 'HAND_FINISHED', 'MATCH_OVER'] ||
-                             incoming().status == 'FINISHED'
-                           )
-                         ) ||
-                         // 2: Authenticated user joins an open WAITING room
-                         (
-                           !(request.auth.uid in existing().memberUids) &&
-                           existing().status == 'WAITING' &&
-                           existing().memberUids.size() < existing().playerCount &&
-                           request.auth.uid in incoming().memberUids &&
-                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
-                           incoming().memberUids.hasAll(existing().memberUids) &&
-                           incoming().connectionStates.diff(existing().connectionStates).affectedKeys().hasOnly([request.auth.uid]) &&
-                           incoming().heartbeats.diff(existing().heartbeats).affectedKeys().hasOnly([request.auth.uid]) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'memberUids', 'seats', 'connectionStates', 'heartbeats', 'updatedAt'
-                           ])
-                         ) ||
-                         // 3: Seated member updates own presence, ready toggle, or leaves
-                         (
-                           request.auth.uid in existing().memberUids &&
-                           existing().memberUids.hasAll(incoming().memberUids) &&
-                           incoming().connectionStates.diff(existing().connectionStates).affectedKeys().hasOnly([request.auth.uid]) &&
-                           incoming().heartbeats.diff(existing().heartbeats).affectedKeys().hasOnly([request.auth.uid]) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'memberUids', 'seats', 'connectionStates', 'heartbeats', 'updatedAt'
-                           ])
-                         ) ||
-                         // 4: Validated in-game action by authorized player (turn owner, bidder, or Joker holder)
-                         (
-                           request.auth.uid in existing().memberUids &&
-                           existing().status == 'PLAYING' &&
-                           !incoming().diff(existing()).affectedKeys().hasAny([
-                             'roomCode', 'roomName', 'hostUid', 'playerCount', 'direction',
-                             'createdAt', 'memberUids', 'connectionStates', 'heartbeats', 'status'
-                           ]) &&
-                           (
-                             !existing().trumpRevealed ||
-                             (incoming().trumpRevealed == true && incoming().trumpSuit == existing().trumpSuit)
-                           ) &&
-                           (
-                             (existing().phase in ['NORMAL_AUCTION', 'TRICK_PLAYING'] && existing().currentTurnUid == request.auth.uid) ||
-                             (existing().phase in ['TRUMP_SELECTION', 'TRICK_PLAYING', 'MID_HAND_BIDDING'] && existing().bidderUid == request.auth.uid) ||
-                             (existing().phase == 'NARESH_COURT_DECISION' && callerHasJoker(roomId, request.auth.uid))
-                           )
-                         )
-                       );
+                       canUpdateRoom(roomId, incoming(), existing(), request.auth.uid) &&
+                       isValidRoom(incoming());
 
       allow delete: if isSignedIn() &&
                        isValidId(roomId) &&
@@ -371,14 +428,25 @@ service cloud.firestore {
                         request.auth.uid == callerUid ||
                         (
                           get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'PLAYING' &&
-                          get(/databases/$(database)/documents/rooms/$(roomId)).data.phase == 'TRICK_PLAYING' &&
                           !get(/databases/$(database)/documents/rooms/$(roomId)).data.nareshCourt &&
                           get(/databases/$(database)/documents/rooms/$(roomId)).data.bidderUid == callerUid &&
                           (
-                            get(/databases/$(database)/documents/rooms/$(roomId)).data.trumpRevealed ||
                             (
-                              get(/databases/$(database)/documents/rooms/$(roomId)).data.currentTurnUid == request.auth.uid &&
-                              get(/databases/$(database)/documents/rooms/$(roomId)).data.currentTrick.size() > 0
+                              get(/databases/$(database)/documents/rooms/$(roomId)).data.phase == 'TRICK_PLAYING' &&
+                              (
+                                get(/databases/$(database)/documents/rooms/$(roomId)).data.trumpRevealed ||
+                                (
+                                  get(/databases/$(database)/documents/rooms/$(roomId)).data.currentTurnUid == request.auth.uid &&
+                                  get(/databases/$(database)/documents/rooms/$(roomId)).data.currentTrick.size() > 0
+                                )
+                              )
+                            ) ||
+                            (
+                              get(/databases/$(database)/documents/rooms/$(roomId)).data.phase == 'TRICK_8_PICKER_AUTO_REVEAL' &&
+                              (
+                                get(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid ||
+                                get(/databases/$(database)/documents/rooms/$(roomId)).data.bidderUid == request.auth.uid
+                              )
                             )
                           )
                         )
@@ -388,11 +456,24 @@ service cloud.firestore {
         allow create, update: if isSignedIn() &&
                                  isValidId(roomId) &&
                                  isValidId(callerUid) &&
-                                 request.auth.uid == callerUid &&
                                  isRoomMember(roomId) &&
                                  isValidTrumpSecret(incoming()) &&
                                  incoming().roomId == roomId &&
-                                 incoming().callerUid == callerUid;
+                                 incoming().callerUid == callerUid &&
+                                 (
+                                   request.auth.uid == callerUid ||
+                                   (
+                                     isRoomHost(roomId) &&
+                                     get(/databases/$(database)/documents/rooms/$(roomId)).data.phase == 'DEAL_REMAINING_3' &&
+                                     get(/databases/$(database)/documents/rooms/$(roomId)).data.usedTrumpPicker == true &&
+                                     get(/databases/$(database)/documents/rooms/$(roomId)).data.bidderUid == callerUid &&
+                                     incoming().trumpOption == 'NONE' &&
+                                     incoming().pickerCandidates is list &&
+                                     incoming().pickerCandidates.size() == 3 &&
+                                     incoming().pickedCard == null &&
+                                     incoming().pickedCardIsJoker == false
+                                   )
+                                 );
 
         allow delete: if isSignedIn() &&
                          isValidId(roomId) &&
