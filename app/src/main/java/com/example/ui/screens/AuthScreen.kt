@@ -29,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.RotateLeft
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PersonOutline
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
@@ -79,7 +81,9 @@ import com.example.ui.theme.StatusOffline
 @Composable
 fun AuthScreen(
     onAuthSuccess: (FirebaseUser) -> Unit,
+    onContinueAsGuest: () -> Unit = {},
     onPlayOffline: (Int) -> Unit = {},
+    onOpenPrivacyPolicy: () -> Unit = {},
     initialErrorMessage: String? = null,
     auth: FirebaseAuth = Firebase.auth
 ) {
@@ -154,7 +158,7 @@ fun AuthScreen(
                     )
 
                     Text(
-                        text = "Sign in once with Google to save your profile & join royal tables",
+                        text = "Play online with Google or jump straight in offline as a Guest",
                         style = MaterialTheme.typography.bodyMedium,
                         color = CreamText,
                         textAlign = TextAlign.Center
@@ -232,14 +236,40 @@ fun AuthScreen(
                             )
                         } else {
                             Text(
-                                text = "Sign in with Google",
+                                text = "Continue with Google",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = onContinueAsGuest,
+                        enabled = !isLoading,
+                        border = BorderStroke(1.3.dp, GoldChampagne.copy(alpha = 0.8f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GoldChampagne),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("continue_as_guest_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PersonOutline,
+                            contentDescription = "Continue as Guest",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Continue as Guest",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -281,6 +311,28 @@ fun AuthScreen(
                             Spacer(modifier = Modifier.width(5.dp))
                             Text("Offline 6P", style = MaterialTheme.typography.labelLarge)
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    androidx.compose.material3.TextButton(
+                        onClick = onOpenPrivacyPolicy,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("auth_privacy_policy_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PrivacyTip,
+                            contentDescription = "Privacy Policy",
+                            tint = MutedSage,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Privacy Policy & Data Info",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MutedSage
+                        )
                     }
                 }
 

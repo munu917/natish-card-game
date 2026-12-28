@@ -50,4 +50,77 @@ class AuthManagerTest {
                 .contains("Unknown error")
         )
     }
+
+    @Test
+    fun `requiresReauthentication checks recent sign-in window safely`() {
+        val now = 1_000_000L
+        assertTrue(requiresReauthentication(null, now))
+        assertTrue(requiresReauthentication(0L, now))
+        assertTrue(requiresReauthentication(now - RECENT_LOGIN_THRESHOLD_MS, now))
+        assertTrue(requiresReauthentication(now - RECENT_LOGIN_THRESHOLD_MS - 1_000L, now))
+        org.junit.Assert.assertFalse(requiresReauthentication(now - 60_000L, now))
+    }
+
+    @Test
+    fun `performAccountDeletionFlow aborts before Firestore cleanup when reauth fails`() = kotlinx.coroutines.test.runTest {
+        val events = mutableListOf<String>()
+        val result = performAccountDeletionFlow(
+            uid = "uid_1",
+            needsReauth = true,
+            reauthenticate = {
+                events.add("reauth_fail")
+                Result.failure(IllegalStateException("Cancelled"))
+            },
+            cleanupFirestoreData = {
+                events.add("cleanup")
+                Result.success(Unit)
+            },
+            deleteAuthUser = { events.add("delete_auth") },
+            clearLocalAndSignOut = { events.add("clear_local") }
+        )
+        assertTrue(result.isFailure)
+        org.junit.Assert.assertEquals(listOf("reauth_fail"), events)
+    }
+
+    @Test
+    fun `performAccountDeletionFlow reauths then cleans Firestore then deletes auth user`() = kotlinx.coroutines.test.runTest {
+        val events = mutableListOf<String>()
+        val result = performAccountDeletionFlow(
+            uid = "uid_1",
+            needsReauth = true,
+            reauthenticate = {
+                events.add("reauth_ok")
+                Result.success(Unit)
+            },
+            cleanupFirestoreData = {
+                events.add("cleanup")
+                Result.success(Unit)
+            },
+            deleteAuthUser = { events.add("delete_auth") },
+            clearLocalAndSignOut = { events.add("clear_local") }
+        )
+        assertTrue(result.isSuccess)
+        org.junit.Assert.assertEquals(listOf("reauth_ok", "cleanup", "delete_auth", "clear_local"), events)
+    }
+
+    @Test
+    fun `performAccountDeletionFlow preserves auth user when Firestore cleanup fails`() = kotlinx.coroutines.test.runTest {
+        val events = mutableListOf<String>()
+        val result = performAccountDeletionFlow(
+            uid = "uid_1",
+            needsReauth = false,
+            reauthenticate = {
+                events.add("reauth")
+                Result.success(Unit)
+            },
+            cleanupFirestoreData = {
+                events.add("cleanup_fail")
+                Result.failure(IllegalStateException("Network error"))
+            },
+            deleteAuthUser = { events.add("delete_auth") },
+            clearLocalAndSignOut = { events.add("clear_local") }
+        )
+        assertTrue(result.isFailure)
+        org.junit.Assert.assertEquals(listOf("cleanup_fail"), events)
+    }
 }

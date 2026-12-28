@@ -155,6 +155,16 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
+    function isValidVoiceFrame(frame) {
+      return frame is map &&
+             frame.keys().hasAll(['seq', 'data']) &&
+             frame.keys().hasOnly(['seq', 'data']) &&
+             frame.seq is int &&
+             frame.seq >= 0 &&
+             frame.data is string &&
+             frame.data.size() <= 4096;
+    }
+
     function isValidVoiceStream(data) {
       return isValidId(data.roomId) &&
              isValidId(data.speakerUid) &&
@@ -168,6 +178,9 @@ service cloud.firestore {
              data.sampleRate == 8000 &&
              data.frames is list &&
              data.frames.size() <= 3 &&
+             (data.frames.size() < 1 || isValidVoiceFrame(data.frames[0])) &&
+             (data.frames.size() < 2 || isValidVoiceFrame(data.frames[1])) &&
+             (data.frames.size() < 3 || isValidVoiceFrame(data.frames[2])) &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
     }
@@ -213,7 +226,9 @@ service cloud.firestore {
                          'firstSignInAt', 'lastSignInAt', 'createdAt', 'updatedAt'
                        ]);
 
-      allow delete: if false;
+      allow delete: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId;
     }
 
     match /roomCodes/{roomCode} {
@@ -260,6 +275,10 @@ service cloud.firestore {
                        incoming().seats.size() == 1 &&
                        incoming().status == 'WAITING' &&
                        incoming().phase == 'LOBBY' &&
+                       (!('isQuickMatch' in incoming()) || incoming().isQuickMatch == false) &&
+                       (!('isSingleHandMode' in incoming()) || incoming().isSingleHandMode == false) &&
+                       (!('botCount' in incoming()) || incoming().botCount == 0) &&
+                       (!('rankingsFinalized' in incoming()) || incoming().rankingsFinalized == false) &&
                        isValidRoom(incoming()) &&
                        existsAfter(/databases/$(database)/documents/roomCodes/$(incoming().roomCode));
 
@@ -329,7 +348,8 @@ service cloud.firestore {
                 (res.bidderUid == uid || res.hostUid == uid) &&
                 (
                   req.phase in ['TRUMP_REVEAL_CHECK', 'TRUMP_PICKER_REVEAL'] ||
-                  (req.phase == 'HAND_FINISHED' && req.lastHandOutcome == 'DISQUALIFIED_FINAL_JOKER')
+                  (req.phase == 'HAND_FINISHED' && req.lastHandOutcome == 'DISQUALIFIED_FINAL_JOKER') ||
+                  (req.phase == 'MATCH_OVER' && res.isSingleHandMode == true && req.lastHandOutcome == 'DISQUALIFIED_FINAL_JOKER')
                 )
               ) ||
               (
@@ -344,11 +364,12 @@ service cloud.firestore {
                 req.trumpRevealChecks is map &&
                 changed.hasOnly([
                   'phase', 'trumpRevealChecks', 'revealedThisTrickByCaller',
-                  'trumpPickerAutoPlayOnReturn',
+                  'trumpPickerAutoPlayOnReturn', 'disqualifierUid', 'winningTeam',
                   'lastHandOutcome', 'lastHandMessage', 'statusMessage', 'updatedAt'
                 ]) &&
-                req.phase in ['TRUMP_REVEAL_CHECK', 'TRICK_PLAYING', 'TRUMP_PICKER_REVEAL', 'HAND_FINISHED'] &&
+                req.phase in ['TRUMP_REVEAL_CHECK', 'TRICK_PLAYING', 'TRUMP_PICKER_REVEAL', 'HAND_FINISHED', 'MATCH_OVER'] &&
                 (req.phase != 'HAND_FINISHED' || req.lastHandOutcome == 'DISQUALIFIED_TRUMP_REVEAL') &&
+                (req.phase != 'MATCH_OVER' || (res.isSingleHandMode == true && req.lastHandOutcome == 'DISQUALIFIED_TRUMP_REVEAL')) &&
                 (
                   res.hostUid == uid ||
                   changed.hasOnly(['phase', 'statusMessage', 'updatedAt']) ||
@@ -368,6 +389,9 @@ service cloud.firestore {
                        incoming().playerCount == existing().playerCount &&
                        incoming().direction == existing().direction &&
                        incoming().createdAt == existing().createdAt &&
+                       !incoming().diff(existing()).affectedKeys().hasAny([
+                         'isQuickMatch', 'isSingleHandMode', 'botCount', 'rankingsFinalized', 'disconnectedUids'
+                       ]) &&
                        canUpdateRoom(roomId, incoming(), existing(), request.auth.uid) &&
                        isValidRoom(incoming());
 
@@ -522,6 +546,264 @@ service cloud.firestore {
                          isValidId(roomId) &&
                          (request.auth.uid == speakerUid || isRoomHost(roomId));
       }
+    }
+
+    // ------------------------------------------------------------------
+    // Advanced Multiplayer Update — Local Rules (NOT YET DEPLOYED)
+    // ------------------------------------------------------------------
+
+    function isValidPlayerCode(code) {
+      return code is string && code.matches('^NT-[A-HJ-NP-Z2-9]{6}$');
+    }
+
+    function isNotBlocked(fromUid, toUid) {
+      return !exists(/databases/$(database)/documents/users/$(toUid)/blocks/$(fromUid)) &&
+             !exists(/databases/$(database)/documents/users/$(fromUid)/blocks/$(toUid));
+    }
+
+    function areFriends(uidA, uidB) {
+      return exists(/databases/$(database)/documents/users/$(uidA)/friends/$(uidB));
+    }
+
+    match /publicProfiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(uid) &&
+                       request.auth.uid == uid &&
+                       isValidPlayerCode(incoming().playerCode) &&
+                       incoming().displayName is string &&
+                       incoming().displayName.size() >= 1 &&
+                       incoming().displayName.size() <= 40 &&
+                       incoming().avatarIndex is int &&
+                       incoming().avatarIndex >= 0 &&
+                       incoming().avatarIndex <= 11 &&
+                       incoming().online is bool &&
+                       incoming().currentMode in ['LOBBY', 'QUEUE', 'PLAYING', 'OFFLINE'] &&
+                       incoming().keys().hasOnly([
+                         'playerCode', 'displayName', 'avatarIndex',
+                         'online', 'currentMode', 'lastSeenAt', 'updatedAt'
+                       ]) &&
+                       incoming().lastSeenAt is timestamp &&
+                       incoming().lastSeenAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(uid) &&
+                       request.auth.uid == uid &&
+                       incoming().playerCode == existing().playerCode &&
+                       incoming().displayName is string &&
+                       incoming().displayName.size() >= 1 &&
+                       incoming().displayName.size() <= 40 &&
+                       incoming().avatarIndex is int &&
+                       incoming().avatarIndex >= 0 &&
+                       incoming().avatarIndex <= 11 &&
+                       incoming().online is bool &&
+                       incoming().currentMode in ['LOBBY', 'QUEUE', 'PLAYING', 'OFFLINE'] &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'avatarIndex', 'online',
+                         'currentMode', 'lastSeenAt', 'updatedAt'
+                       ]) &&
+                       incoming().lastSeenAt <= request.time &&
+                       incoming().updatedAt <= request.time;
+
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    match /playerCodes/{code} {
+      allow get: if isSignedIn() && isValidPlayerCode(code);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidPlayerCode(code) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().keys().hasOnly(['uid', 'createdAt']) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time;
+
+      allow update: if false;
+      allow delete: if isSignedIn() && existing().uid == request.auth.uid;
+    }
+
+    // Strictly server-authoritative rankings: clients can NEVER write RP or tiers.
+    match /rankings/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if false;
+      allow write: if false;
+    }
+
+    // Keyed by uid to guarantee at most one active queue entry per player.
+    match /quickMatchQueue/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == uid &&
+                       incoming().playerCount in [4, 6] &&
+                       incoming().status == 'SEARCHING' &&
+                       incoming().matchedRoomId == '' &&
+                       incoming().displayName is string &&
+                       incoming().displayName.size() >= 1 &&
+                       incoming().displayName.size() <= 40 &&
+                       incoming().avatarIndex is int &&
+                       incoming().avatarIndex >= 0 &&
+                       incoming().avatarIndex <= 11 &&
+                       incoming().partyMemberUids is list &&
+                       incoming().partyMemberUids.size() <= (incoming().playerCount == 6 ? 3 : 2) &&
+                       incoming().botFillWaitSeconds == 30 &&
+                       incoming().reconnectGraceSeconds == 45 &&
+                       incoming().queuedAt is timestamp &&
+                       incoming().queuedAt <= request.time &&
+                       incoming().lastHeartbeatAt is timestamp &&
+                       incoming().lastHeartbeatAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == uid &&
+                       existing().status == 'SEARCHING' &&
+                       incoming().playerCount == existing().playerCount &&
+                       incoming().matchedRoomId == existing().matchedRoomId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['lastHeartbeatAt', 'status']) &&
+                       incoming().status in ['SEARCHING', 'CANCELLED'] &&
+                       incoming().lastHeartbeatAt <= request.time;
+
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    match /parties/{partyId} {
+      allow get: if isSignedIn() && isValidId(partyId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(partyId) &&
+                       incoming().leaderUid == request.auth.uid &&
+                       incoming().playerCount in [4, 6] &&
+                       incoming().memberUids == [request.auth.uid] &&
+                       incoming().status == 'OPEN' &&
+                       incoming().createdAt is timestamp &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(partyId) &&
+                       (
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           incoming().playerCount == existing().playerCount &&
+                           incoming().updatedAt <= request.time
+                         ) ||
+                         (
+                           existing().status == 'OPEN' &&
+                           !(request.auth.uid in existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().memberUids.size() <= (existing().playerCount == 6 ? 3 : 2) &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().updatedAt <= request.time
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(partyId) &&
+                       existing().leaderUid == request.auth.uid;
+    }
+
+    match /friendRequests/{requestId} {
+      allow get: if isSignedIn() &&
+                    (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+                     (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       incoming().fromUid == request.auth.uid &&
+                       isValidId(incoming().toUid) &&
+                       incoming().fromUid != incoming().toUid &&
+                       requestId == (incoming().fromUid + '_' + incoming().toUid) &&
+                       incoming().status == 'PENDING' &&
+                       isNotBlocked(incoming().fromUid, incoming().toUid) &&
+                       incoming().fromName is string &&
+                       incoming().fromName.size() >= 1 &&
+                       incoming().fromName.size() <= 40 &&
+                       incoming().createdAt is timestamp &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       existing().status == 'PENDING' &&
+                       incoming().fromUid == existing().fromUid &&
+                       incoming().toUid == existing().toUid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                       incoming().updatedAt <= request.time &&
+                       (
+                         (request.auth.uid == existing().toUid && incoming().status in ['ACCEPTED', 'REJECTED']) ||
+                         (request.auth.uid == existing().fromUid && incoming().status == 'CANCELLED')
+                       );
+
+      allow delete: if isSignedIn() &&
+                       (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    match /users/{uid}/friends/{friendUid} {
+      allow get, list: if isSignedIn() && request.auth.uid == uid;
+      allow create, update: if false; // Symmetric friend edges are written by Cloud Functions on ACCEPT
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    match /users/{uid}/blocks/{blockedUid} {
+      allow get, list: if isSignedIn() && request.auth.uid == uid;
+      allow create: if isSignedIn() &&
+                       request.auth.uid == uid &&
+                       isValidId(blockedUid) &&
+                       uid != blockedUid &&
+                       incoming().blockedUid == blockedUid &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Write-only abuse/cheating reports for moderation review
+    match /reports/{reportId} {
+      allow read, update, delete: if false;
+      allow create: if isSignedIn() &&
+                       incoming().reporterUid == request.auth.uid &&
+                       isValidId(incoming().reportedUid) &&
+                       incoming().reporterUid != incoming().reportedUid &&
+                       incoming().reason in ['ABUSE', 'CHEATING', 'GRIEFING', 'IMPERSONATION', 'OTHER'] &&
+                       incoming().notes is string &&
+                       incoming().notes.size() <= 300 &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time;
+    }
+
+    match /roomInvites/{inviteId} {
+      allow get: if isSignedIn() &&
+                    (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+                     (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       incoming().fromUid == request.auth.uid &&
+                       isValidId(incoming().toUid) &&
+                       incoming().fromUid != incoming().toUid &&
+                       incoming().kind in ['PRIVATE_ROOM', 'QUICK_MATCH_PARTY'] &&
+                       incoming().playerCount in [4, 6] &&
+                       incoming().status == 'PENDING' &&
+                       isNotBlocked(incoming().fromUid, incoming().toUid) &&
+                       areFriends(incoming().fromUid, incoming().toUid) &&
+                       incoming().expiresAt is timestamp &&
+                       incoming().expiresAt > request.time &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == existing().toUid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+                       incoming().status in ['ACCEPTED', 'DECLINED'];
+
+      allow delete: if isSignedIn() &&
+                       (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
     }
   }
 }

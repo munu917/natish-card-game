@@ -14,4 +14,15 @@
     <string name="trump_picker_reveal_returning">Returning to %1$s\'s hand...</string>
     <string name="trump_picker_reveal_autoplay">Auto-playing %1$s\'s reserved card...</string>
     <string name="trump_picker_reveal_disqualified">Trump Disqualification — ending hand...</string>
+    <string name="privacy_policy_url" translatable="false">https://munu917.github.io/natish-card-game/privacy.html</string>
+    <string name="continue_as_guest">Continue as Guest</string>
+    <string name="continue_with_google">Continue with Google</string>
+    <string name="guest_mode_badge">Guest Mode (Offline Only)</string>
+    <string name="guest_upgrade_google">Sign in with Google to Unlock Online</string>
+    <string name="delete_account_title">Delete Account &amp; Data</string>
+    <string name="privacy_policy_label">Privacy Policy</string>
+    <string name="quick_match_label">Public Quick Match</string>
+    <string name="rank_progress_label">Rank Progress</string>
+    <string name="friends_invites_label">Friends &amp; Invites</string>
+    <string name="ai_difficulty_label">AI Difficulty</string>
 </resources>

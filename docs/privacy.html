@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Natish Card Game</title>
+  <style>
+    :root {
+      --bg: #071b13;
+      --card: #0e2c20;
+      --border: #c9a14a;
+      --text: #f3efe4;
+      --muted: #c6d4cc;
+      --accent: #f3ce6c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #123b2a 0%, var(--bg) 68%);
+      color: var(--text);
+      line-height: 1.65;
+      padding: 20px 16px 48px;
+    }
+    main {
+      max-width: 780px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid rgba(201, 161, 74, 0.45);
+      border-radius: 16px;
+      padding: 24px 22px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    h1 {
+      margin: 0 0 6px;
+      color: var(--accent);
+      font-size: 1.7rem;
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 0.92rem;
+      margin-bottom: 20px;
+    }
+    h2 {
+      color: var(--accent);
+      font-size: 1.15rem;
+      margin-top: 24px;
+      margin-bottom: 8px;
+      border-bottom: 1px solid rgba(201, 161, 74, 0.25);
+      padding-bottom: 4px;
+    }
+    p, li { color: var(--text); font-size: 0.98rem; }
+    ul { padding-left: 20px; }
+    .pill {
+      display: inline-block;
+      background: rgba(243, 206, 108, 0.14);
+      border: 1px solid rgba(243, 206, 108, 0.4);
+      color: var(--accent);
+      border-radius: 999px;
+      padding: 2px 10px;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <main>
+    <span class="pill">Version 3.0</span>
+    <h1>Privacy Policy — Natish Card Game</h1>
+    <p class="meta">
+      Package ID: <strong>com.aistudio.courtpiece.krmvxq</strong><br />
+      Effective Date: Version 3.0 Release
+    </p>
+
+    <p>
+      Natish Card Game is a trick-taking card game (Court Piece) available in both
+      <strong>Offline Guest Mode</strong> (with AI bots) and <strong>Online Multiplayer</strong>.
+      This policy explains what information the app processes, why it is needed, and how you
+      can control or delete your data.
+    </p>
+
+    <h2>1. Offline Guest Mode (No Account Required)</h2>
+    <ul>
+      <li>You can play 4-player and 6-player offline matches against AI bots without signing in.</li>
+      <li>Your Guest display name and avatar choice are stored locally on your device using Android DataStore.</li>
+      <li>Offline Guest Mode does not create a Firebase account or upload your personal details to Cloud Firestore.</li>
+      <li>If you later choose <strong>Sign in with Google</strong>, your chosen Guest name and avatar are carried into your online player profile.</li>
+    </ul>
+
+    <h2>2. Google Sign-In &amp; Online Multiplayer Data</h2>
+    <p>When you sign in with Google to play Online Multiplayer, we use Firebase Authentication and Cloud Firestore to run game rooms and save your player profile:</p>
+    <ul>
+      <li><strong>Account Identifiers:</strong> Firebase User ID (UID) and Google Sign-In credentials handled via Google Credential Manager and Firebase Auth. Your email address is not written to application error logs or shared with other players.</li>
+      <li><strong>Player Profile:</strong> Display name, chosen avatar index, active room ID, and account session timestamps stored under your private user profile in Cloud Firestore.</li>
+      <li><strong>Multiplayer Room Data:</strong> Room codes, participant display names/avatars, team assignments, card play state, trick counts, and round scores needed to synchronize live 4-player and 6-player matches.</li>
+    </ul>
+
+    <h2>3. Live Voice Chat (Optional)</h2>
+    <ul>
+      <li>Online multiplayer rooms include optional push-to-talk / live voice chat.</li>
+      <li>The microphone permission (<code>RECORD_AUDIO</code>) is requested only at runtime if you choose to enable your microphone in an online room.</li>
+      <li>Voice audio is streamed in real time as temporary voice packets while you are in the room. Voice conversations are <strong>live-only</strong> and are <strong>not recorded or archived</strong>.</li>
+    </ul>
+
+    <h2>4. Permissions Used</h2>
+    <ul>
+      <li><strong>Internet &amp; Network State:</strong> Required for Google Sign-In, Cloud Firestore multiplayer rooms, and optional live voice chat.</li>
+      <li><strong>Microphone (<code>RECORD_AUDIO</code>) &amp; Audio Settings:</strong> Optional, used only when you activate live voice chat inside an online room.</li>
+      <li><strong>Vibration:</strong> Optional tactile feedback during card play and turn alerts.</li>
+    </ul>
+
+    <h2>5. Third-Party Services &amp; No Ads / Analytics</h2>
+    <ul>
+      <li>Natish Card Game uses <strong>Google Firebase Authentication</strong>, <strong>Cloud Firestore</strong>, and <strong>Google Identity / Credential Manager</strong> strictly to authenticate online players and synchronize multiplayer gameplay.</li>
+      <li>The app contains <strong>no third-party advertising SDKs</strong> and <strong>no third-party behavioral analytics trackers</strong>.</li>
+      <li>Natish Card Game is a pure entertainment skill card game with <strong>no real-money gambling, deposits, or cash prizes</strong>.</li>
+    </ul>
+
+    <h2>6. Account &amp; Data Deletion</h2>
+    <p>You can permanently delete your online account and player profile directly inside the app at any time:</p>
+    <ol>
+      <li>Open Natish Card Game and go to the <strong>Online Lobby</strong>.</li>
+      <li>Open <strong>Settings</strong> and tap <strong>Delete Account &amp; Data</strong>.</li>
+      <li>Confirm deletion (if prompted by Google security, confirm your Google Sign-In to re-authenticate).</li>
+    </ol>
+    <p>
+      This removes your Firebase Authentication account, deletes your Cloud Firestore user profile
+      (<code>users/{uid}</code>), clears you from any active room state, and wipes local Guest profile preferences.
+      You may also uninstall the app to remove all locally stored DataStore data.
+    </p>
+
+    <h2>7. Contact &amp; Updates</h2>
+    <p>
+      For support or privacy inquiries, please contact the developer via the official repository
+      (<a href="https://github.com/munu917/natish-card-game">github.com/munu917/natish-card-game</a>)
+      or the store listing support contact.
+    </p>
+  </main>
+</body>
+</html>

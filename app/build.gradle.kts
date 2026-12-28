@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.courtpiece.krmvxq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "2.0"
+    versionCode = 8
+    versionName = "3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -44,12 +44,14 @@ android {
     release {
       isCrunchPngs = false
       isMinifyEnabled = false
+      buildConfigField("boolean", "ENABLE_SELF_UPDATE", "false")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      buildConfigField("boolean", "ENABLE_SELF_UPDATE", "true")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")

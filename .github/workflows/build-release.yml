@@ -1,0 +1,129 @@
+name: Build Signed PhonePe Release (Template)
+
+# Separate manual-only workflow for PhonePe App Store (Indus Appstore) release artifacts.
+# Does NOT modify or replace .github/workflows/build-apk.yml (debug/GitHub sideload flow).
+# Does NOT create a GitHub Release or upload anything to PhonePe.
+#
+# Required GitHub Repository Secrets (Settings -> Secrets and variables -> Actions):
+#   - UPLOAD_KEYSTORE_BASE64 : Base64 of your separate production upload keystore (.jks, alias "upload")
+#   - STORE_PASSWORD         : Keystore password
+#   - KEY_PASSWORD           : Key password for alias "upload"
+#   - GOOGLE_SERVICES_JSON   : (optional if app/google-services.json is already in repo)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_format:
+        description: 'Artifact format to build (apk, aab, or both)'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - 'both'
+          - 'aab'
+          - 'apk'
+
+permissions:
+  contents: read
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Restore production upload keystore from GitHub Secrets
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$UPLOAD_KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing required secret(s). Set UPLOAD_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in GitHub Settings -> Secrets and variables -> Actions." >&2
+            exit 1
+          fi
+          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${{ runner.temp }}/my-upload-key.jks"
+          chmod 600 "${{ runner.temp }}/my-upload-key.jks"
+          echo "KEYSTORE_PATH=${{ runner.temp }}/my-upload-key.jks" >> "$GITHUB_ENV"
+
+          # Verify alias "upload" exists without printing any secret values
+          keytool -list -keystore "${{ runner.temp }}/my-upload-key.jks" \
+            -storepass:env STORE_PASSWORD \
+            -alias upload >/dev/null
+
+          # Print public fingerprints only so you can confirm they are registered in Firebase
+          keytool -list -v -keystore "${{ runner.temp }}/my-upload-key.jks" \
+            -storepass:env STORE_PASSWORD \
+            -alias upload | grep -E "SHA1:|SHA256:"
+
+      - name: Verify app/google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f "app/google-services.json" ]; then
+            if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+              echo "::error::Missing app/google-services.json and GOOGLE_SERVICES_JSON secret." >&2
+              exit 1
+            fi
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+
+      - name: Build release APK
+        if: inputs.build_format == 'apk' || inputs.build_format == 'both'
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: Build release AAB
+        if: inputs.build_format == 'aab' || inputs.build_format == 'both'
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle :app:bundleRelease --no-daemon
+
+      - name: Verify REQUEST_INSTALL_PACKAGES is absent from merged release manifest
+        run: |
+          MERGED="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
+          if [ -f "$MERGED" ] && grep -q "REQUEST_INSTALL_PACKAGES" "$MERGED"; then
+            echo "::error::REQUEST_INSTALL_PACKAGES must NOT be present in the release manifest!" >&2
+            exit 1
+          fi
+          echo "Verified: REQUEST_INSTALL_PACKAGES is not present in release build."
+
+      - name: Remove temporary keystore from runner
+        if: always()
+        run: rm -f "${{ runner.temp }}/my-upload-key.jks"
+
+      - name: Upload signed release APK artifact (for manual review only)
+        if: inputs.build_format == 'apk' || inputs.build_format == 'both'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Natish-Card-Game-Release-APK
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload signed release AAB artifact (for manual review only)
+        if: inputs.build_format == 'aab' || inputs.build_format == 'both'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Natish-Card-Game-Release-AAB
+          path: app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 7

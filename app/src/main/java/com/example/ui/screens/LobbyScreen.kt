@@ -32,8 +32,11 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
@@ -72,10 +75,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.GameRoom
+import com.example.data.model.InviteKind
+import com.example.data.model.PlayerRankingDoc
 import com.example.data.model.UiState
+import com.example.game.AdaptiveAiStore
+import com.example.game.AiDifficulty
 import com.example.ui.components.PalaceCardRoomBackground
+import com.example.ui.components.RankBadgeChip
 import com.example.ui.components.RoyalAvatarBadge
 import com.google.firebase.Timestamp
 import java.text.DateFormat
@@ -93,27 +102,34 @@ import com.example.ui.theme.MutedSage
 import com.example.ui.theme.StatusOnline
 import com.example.ui.theme.StatusReconnecting
 import com.example.ui.viewmodel.LobbyViewModel
+import com.example.ui.viewmodel.MultiplayerHubViewModel
 import com.example.update.UpdateUiState
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 @Composable
 fun LobbyScreen(
     viewModel: LobbyViewModel,
     fallbackUserName: String,
     onOpenRoom: (String) -> Unit,
-    onOpenOfflineGame: (Int) -> Unit,
+    onOpenOfflineGame: (Int, String, Int) -> Unit,
     onOpenShowcase: (Int) -> Unit,
     onSignOut: () -> Unit,
+    onDeleteAccount: ((onDone: () -> Unit) -> Unit)? = null,
+    enableSelfUpdate: Boolean = true,
     updateUiStateFlow: StateFlow<UpdateUiState>? = null,
     onCheckForUpdates: () -> Unit = {},
     onOpenAvailableUpdate: () -> Unit = {},
-    onSaveUpdateSettings: (String, String) -> Unit = { _, _ -> }
+    onSaveUpdateSettings: (String, String) -> Unit = { _, _ -> },
+    hubViewModel: MultiplayerHubViewModel? = null,
+    adaptiveAiStore: AdaptiveAiStore? = null
 ) {
     val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val activeRoomsState by viewModel.activeRoomsState.collectAsStateWithLifecycle()
+    val guestUpgradeState by viewModel.guestUpgradeState.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val isActionLoading by viewModel.isActionLoading.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
@@ -141,8 +157,16 @@ fun LobbyScreen(
     }
 
     val currentProfile = (profileState as? UiState.Success)?.data
-    val playerName = currentProfile?.displayName?.ifBlank { fallbackUserName } ?: fallbackUserName
-    val avatarIndex = currentProfile?.avatarIndex ?: 0
+    val playerName = if (guestUpgradeState.hasPendingUpgrade) {
+        guestUpgradeState.pendingDisplayName?.ifBlank { fallbackUserName } ?: fallbackUserName
+    } else {
+        currentProfile?.displayName?.ifBlank { fallbackUserName } ?: fallbackUserName
+    }
+    val avatarIndex = if (guestUpgradeState.hasPendingUpgrade) {
+        guestUpgradeState.pendingAvatarIndex ?: 0
+    } else {
+        currentProfile?.avatarIndex ?: 0
+    }
 
     var roomNameInput by rememberSaveable { mutableStateOf("Royal Emerald Table") }
     var selectedPlayerCount by rememberSaveable { mutableIntStateOf(4) }
@@ -150,6 +174,49 @@ fun LobbyScreen(
     var showProfileDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showRulebookDialog by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var showQuickMatchDialog by remember { mutableStateOf(false) }
+    var showRankingDialog by remember { mutableStateOf(false) }
+    var showFriendsDialog by remember { mutableStateOf(false) }
+
+    val hubScope = rememberCoroutineScope()
+    val rankingDoc by (hubViewModel?.rankingDoc ?: remember { flowOf(PlayerRankingDoc()) })
+        .collectAsStateWithLifecycle(initialValue = PlayerRankingDoc())
+    val queueEntry by (hubViewModel?.queueEntry ?: remember { flowOf(null) })
+        .collectAsStateWithLifecycle(initialValue = null)
+    val activeParty by (hubViewModel?.activeParty ?: remember { flowOf(null) })
+        .collectAsStateWithLifecycle(initialValue = null)
+    val waitingSeconds by (hubViewModel?.waitingSeconds ?: remember { flowOf(0) })
+        .collectAsStateWithLifecycle(initialValue = 0)
+    val hubMessage by (hubViewModel?.hubMessage ?: remember { flowOf(null) })
+        .collectAsStateWithLifecycle(initialValue = null)
+    val hubBusy by (hubViewModel?.isBusy ?: remember { flowOf(false) })
+        .collectAsStateWithLifecycle(initialValue = false)
+    val publicProfile by (hubViewModel?.publicProfile ?: remember { flowOf(null) })
+        .collectAsStateWithLifecycle(initialValue = null)
+    val friends by (hubViewModel?.friends ?: remember { flowOf(emptyList()) })
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val incomingRequests by (hubViewModel?.incomingRequests ?: remember { flowOf(emptyList()) })
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val incomingInvites by (hubViewModel?.incomingInvites ?: remember { flowOf(emptyList()) })
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val aiDifficulty by (adaptiveAiStore?.difficultyFlow ?: remember { flowOf(AiDifficulty.BALANCED) })
+        .collectAsStateWithLifecycle(initialValue = AiDifficulty.BALANCED)
+    val socialAlertCount = incomingRequests.size + incomingInvites.size
+
+    LaunchedEffect(hubViewModel, playerName, avatarIndex, isOnline) {
+        if (isOnline && hubViewModel != null) {
+            hubViewModel.ensureProfileSynced(playerName, avatarIndex)
+        }
+    }
+    LaunchedEffect(hubMessage) {
+        val msg = hubMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            hubViewModel?.clearMessage()
+        }
+    }
 
     Scaffold(
         containerColor = EmeraldAbyss,
@@ -251,6 +318,39 @@ fun LobbyScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                            if (hubViewModel != null) {
+                                val r4 = rankingDoc.formatRating(4)
+                                RankBadgeChip(
+                                    tier = r4.tier,
+                                    rp = r4.rp,
+                                    shieldActive = r4.demotionShieldActive,
+                                    onClick = { showRankingDialog = true }
+                                )
+                                IconButton(
+                                    onClick = { showFriendsDialog = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("lobby_friends_button")
+                                ) {
+                                    Box {
+                                        Icon(
+                                            imageVector = Icons.Filled.People,
+                                            contentDescription = "Friends and Invites",
+                                            tint = GoldChampagne
+                                        )
+                                        if (socialAlertCount > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(StatusOnline)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             IconButton(
                                 onClick = { showRulebookDialog = true },
                                 modifier = Modifier
@@ -260,6 +360,19 @@ fun LobbyScreen(
                                 Icon(
                                     imageVector = Icons.Filled.AutoStories,
                                     contentDescription = "Court Piece Rules Book",
+                                    tint = GoldChampagne
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { showPrivacyDialog = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("lobby_privacy_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PrivacyTip,
+                                    contentDescription = "Privacy Policy",
                                     tint = GoldChampagne
                                 )
                             }
@@ -274,10 +387,10 @@ fun LobbyScreen(
                                     Box {
                                         Icon(
                                             imageVector = Icons.Filled.Settings,
-                                            contentDescription = "App Settings and Updates",
+                                            contentDescription = "App Settings and Privacy",
                                             tint = GoldChampagne
                                         )
-                                        if (hasAvailableUpdate) {
+                                        if (enableSelfUpdate && hasAvailableUpdate) {
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
@@ -301,6 +414,75 @@ fun LobbyScreen(
                                     contentDescription = "Sign out",
                                     tint = GoldChampagne
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (guestUpgradeState.hasPendingUpgrade) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = EmeraldCardSurface.copy(alpha = 0.95f),
+                        border = BorderStroke(1.2.dp, StatusReconnecting.copy(alpha = 0.75f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pending_guest_upgrade_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isOnline) Icons.Filled.Refresh else Icons.Filled.WifiOff,
+                                contentDescription = "Guest profile upgrade status",
+                                tint = StatusReconnecting,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = if (guestUpgradeState.isSyncing) {
+                                        "Syncing Guest Profile..."
+                                    } else {
+                                        "Guest Profile Upgrade Pending"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = GoldChampagne,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = guestUpgradeState.errorMessage
+                                        ?: "Saving ${guestUpgradeState.pendingDisplayName ?: playerName} to your Google account...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CreamText
+                                )
+                            }
+                            Button(
+                                onClick = { viewModel.retryGuestUpgrade() },
+                                enabled = !guestUpgradeState.isSyncing,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = GoldRoyal,
+                                    contentColor = EmeraldAbyss
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("retry_guest_upgrade_button")
+                            ) {
+                                if (guestUpgradeState.isSyncing) {
+                                    CircularProgressIndicator(
+                                        color = EmeraldAbyss,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Text("Retry", fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -439,6 +621,38 @@ fun LobbyScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+
+                            if (hubViewModel != null) {
+                                Button(
+                                    onClick = { showQuickMatchDialog = true },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EmeraldFeltBright,
+                                        contentColor = GoldHighlight
+                                    ),
+                                    border = BorderStroke(1.4.dp, GoldHighlight.copy(alpha = 0.85f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_quick_match_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Bolt,
+                                        contentDescription = "Public Quick Match",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (queueEntry?.status == "SEARCHING") {
+                                            "Quick Match (${waitingSeconds}s...)"
+                                        } else {
+                                            "Public Quick Match (Ranked)"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -565,12 +779,39 @@ fun LobbyScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MutedSage
                                 )
+                                if (adaptiveAiStore != null) {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        items(AiDifficulty.entries, key = { it.name }) { diff ->
+                                            val selected = aiDifficulty == diff
+                                            OutlinedButton(
+                                                onClick = { hubScope.launch { adaptiveAiStore.setDifficulty(diff) } },
+                                                border = BorderStroke(
+                                                    if (selected) 1.5.dp else 0.8.dp,
+                                                    if (selected) GoldHighlight else GoldRoyal.copy(alpha = 0.35f)
+                                                ),
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    containerColor = if (selected) EmeraldFeltBright else EmeraldAbyss.copy(alpha = 0.35f),
+                                                    contentColor = if (selected) GoldChampagne else MutedSage
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("ai_diff_${diff.name.lowercase()}")
+                                            ) {
+                                                Text(diff.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Button(
-                                        onClick = { onOpenOfflineGame(4) },
+                                        onClick = { onOpenOfflineGame(4, playerName, avatarIndex) },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = GoldRoyal,
                                             contentColor = EmeraldAbyss
@@ -594,7 +835,7 @@ fun LobbyScreen(
                                         )
                                     }
                                     Button(
-                                        onClick = { onOpenOfflineGame(6) },
+                                        onClick = { onOpenOfflineGame(6, playerName, avatarIndex) },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = GoldChampagne,
                                             contentColor = EmeraldAbyss
@@ -666,16 +907,94 @@ fun LobbyScreen(
         val settingsUpdateState by updateUiStateFlow.collectAsStateWithLifecycle()
         AppSettingsDialog(
             uiState = settingsUpdateState,
+            enableSelfUpdate = enableSelfUpdate,
             onCheckForUpdates = onCheckForUpdates,
             onOpenAvailableUpdate = onOpenAvailableUpdate,
             onSaveUpdateSettings = onSaveUpdateSettings,
             onOpenRulesBook = { showRulebookDialog = true },
+            onOpenPrivacyPolicy = { showPrivacyDialog = true },
+            onDeleteAccount = if (onDeleteAccount != null) {
+                { showDeleteAccountDialog = true }
+            } else {
+                null
+            },
             onDismiss = { showSettingsDialog = false }
+        )
+    }
+
+    if (showPrivacyDialog) {
+        PrivacyPolicyDialog(onDismiss = { showPrivacyDialog = false })
+    }
+
+    if (showDeleteAccountDialog && onDeleteAccount != null) {
+        DeleteAccountConfirmDialog(
+            isDeleting = isActionLoading,
+            onConfirmDelete = {
+                onDeleteAccount {
+                    showDeleteAccountDialog = false
+                }
+            },
+            onDismiss = { showDeleteAccountDialog = false }
         )
     }
 
     if (showRulebookDialog) {
         RulebookReferenceDialog(onDismiss = { showRulebookDialog = false })
+    }
+
+    if (showQuickMatchDialog && hubViewModel != null) {
+        QuickMatchDialog(
+            queueEntry = queueEntry,
+            activeParty = activeParty,
+            waitingSeconds = waitingSeconds,
+            isOnline = isOnline,
+            isBusy = hubBusy,
+            onStartSearch = { count -> hubViewModel.startQuickMatch(count, playerName, avatarIndex) },
+            onCancelSearch = { hubViewModel.cancelQuickMatch() },
+            onCreateParty = { count -> hubViewModel.createParty(count, playerName, avatarIndex) },
+            onLeaveParty = { hubViewModel.leaveParty() },
+            onDismiss = { showQuickMatchDialog = false }
+        )
+    }
+
+    if (showRankingDialog && hubViewModel != null) {
+        RankingDialog(
+            rankingDoc = rankingDoc,
+            onDismiss = { showRankingDialog = false }
+        )
+    }
+
+    if (showFriendsDialog && hubViewModel != null) {
+        FriendsDialog(
+            myProfile = publicProfile,
+            friends = friends,
+            incomingRequests = incomingRequests,
+            incomingInvites = incomingInvites,
+            activePartyId = activeParty?.partyId,
+            onSendRequest = { code -> hubViewModel.sendFriendRequest(code) },
+            onRespondRequest = { id, accept -> hubViewModel.respondFriendRequest(id, accept) },
+            onRespondInvite = { inv, accept ->
+                hubViewModel.respondInvite(inv, accept, playerName, avatarIndex) { roomCode ->
+                    showFriendsDialog = false
+                    viewModel.joinRoomByCode(roomCode, playerName, avatarIndex)
+                }
+            },
+            onInviteFriendToParty = { friendUid ->
+                activeParty?.let { party ->
+                    hubViewModel.sendInvite(
+                        friendUid = friendUid,
+                        fromName = playerName,
+                        kind = InviteKind.QUICK_MATCH_PARTY,
+                        targetId = party.partyId,
+                        playerCount = party.playerCount
+                    )
+                }
+            },
+            onRemoveFriend = { uid -> hubViewModel.removeFriend(uid) },
+            onBlockPlayer = { uid, name -> hubViewModel.blockPlayer(uid, name) },
+            onReportPlayer = { uid, reason, notes -> hubViewModel.submitReport(uid, reason, notes) },
+            onDismiss = { showFriendsDialog = false }
+        )
     }
 }
 
@@ -799,7 +1118,7 @@ private fun ActiveReconnectRoomCard(
 }
 
 @Composable
-private fun EditProfileDialog(
+internal fun EditProfileDialog(
     initialName: String,
     initialAvatarIndex: Int,
     firstSignInAt: Timestamp?,

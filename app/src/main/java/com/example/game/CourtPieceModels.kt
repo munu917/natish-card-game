@@ -113,7 +113,12 @@ data class CourtPieceGameState(
     val courtPenaltyB: Int = 0,
     val winningTeam: Int? = null,
     val lastHandSummary: HandSummary? = null,
-    val statusMessage: String = ""
+    val statusMessage: String = "",
+    val isSingleHandMode: Boolean = false,
+    val personalTricksWon: Map<Int, Int> = emptyMap(),
+    val highestPersonalBidBySeat: Map<Int, BidLevel> = emptyMap(),
+    val midHandRaised: Boolean = false,
+    val disqualifierSeatIndex: Int = -1
 ) {
     val totalTricksPlayed: Int
         get() = teamATricks + teamBTricks

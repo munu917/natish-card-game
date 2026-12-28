@@ -133,7 +133,8 @@ object CourtPieceEngine {
     fun startNewMatch(
         seats: List<RoomSeat>,
         initialDealerSeatIndex: Int = 0,
-        deck: List<PlayingCard> = shuffledDeck(seats.size)
+        deck: List<PlayingCard> = shuffledDeck(seats.size),
+        isSingleHandMode: Boolean = false
     ): CourtPieceGameState {
         val playerCount = seats.size
         require(playerCount == 4 || playerCount == 6) {
@@ -143,7 +144,8 @@ object CourtPieceEngine {
             playerCount = playerCount,
             seats = seats.sortedBy { it.seatIndex },
             handNumber = 1,
-            dealerSeatIndex = initialDealerSeatIndex.coerceIn(0, playerCount - 1)
+            dealerSeatIndex = initialDealerSeatIndex.coerceIn(0, playerCount - 1),
+            isSingleHandMode = isSingleHandMode
         )
         return dealFirstFive(baseState, deck)
     }
@@ -205,6 +207,10 @@ object CourtPieceEngine {
             lastTrickWinnerSeatIndex = null,
             teamATricks = 0,
             teamBTricks = 0,
+            personalTricksWon = emptyMap(),
+            highestPersonalBidBySeat = emptyMap(),
+            midHandRaised = false,
+            disqualifierSeatIndex = -1,
             lastHandSummary = null,
             statusMessage = "First 5 cards dealt. ${seatLabel(state, starter)} opens the auction."
         )
@@ -241,6 +247,7 @@ object CourtPieceEngine {
 
             val updatedHighest = bid
             val updatedBidder = seatIndex
+            val updatedPersonalBids = state.highestPersonalBidBySeat + (seatIndex to bid)
             val activeBidders = (0 until n).filter { it !in state.passedAuctionSeats }
 
             // Court is the maximum bid, OR all other players have already passed
@@ -249,6 +256,7 @@ object CourtPieceEngine {
                     state.copy(
                         highestBid = updatedHighest,
                         highestBidderSeatIndex = updatedBidder,
+                        highestPersonalBidBySeat = updatedPersonalBids,
                         phase = GamePhase.TRUMP_SELECTION,
                         currentTurnSeatIndex = updatedBidder,
                         statusMessage = "${seatLabel(state, updatedBidder)} won the bid (${updatedHighest.label})! Select hidden trump."
@@ -261,6 +269,7 @@ object CourtPieceEngine {
                 state.copy(
                     highestBid = updatedHighest,
                     highestBidderSeatIndex = updatedBidder,
+                    highestPersonalBidBySeat = updatedPersonalBids,
                     currentTurnSeatIndex = nextTurn,
                     statusMessage = "${seatLabel(state, updatedBidder)} bid ${updatedHighest.label}. ${seatLabel(state, nextTurn)}'s turn."
                 )
@@ -653,8 +662,12 @@ object CourtPieceEngine {
             courtPenaltyDeltaB = 0,
             message = "Trump Disqualification! ${seatLabel(state, revealerSeatIndex)} revealed $trumpLabel, and no opponent holds or has played any $trumpLabel cards. No points awarded."
         )
+        val nextPhase = if (state.isSingleHandMode) GamePhase.MATCH_OVER else GamePhase.HAND_FINISHED
+        val dqWinningTeam = if (state.isSingleHandMode) 1 - teamForSeat(revealerSeatIndex) else state.winningTeam
         return state.copy(
-            phase = GamePhase.HAND_FINISHED,
+            phase = nextPhase,
+            winningTeam = dqWinningTeam,
+            disqualifierSeatIndex = revealerSeatIndex,
             trumpRevealed = true,
             revealedThisTrickByCaller = false,
             pickedTrumpCard = null,
@@ -917,6 +930,7 @@ object CourtPieceEngine {
         val winnerTeam = teamForSeat(winnerSeat)
         val newTeamATricks = state.teamATricks + if (winnerTeam == 0) 1 else 0
         val newTeamBTricks = state.teamBTricks + if (winnerTeam == 1) 1 else 0
+        val newPersonalTricks = state.personalTricksWon + (winnerSeat to ((state.personalTricksWon[winnerSeat] ?: 0) + 1))
         val totalTricksPlayed = newTeamATricks + newTeamBTricks
 
         val postTrickState = state.copy(
@@ -928,7 +942,8 @@ object CourtPieceEngine {
             trumpRevealed = updatedTrumpRevealed,
             revealedThisTrickByCaller = false,
             teamATricks = newTeamATricks,
-            teamBTricks = newTeamBTricks
+            teamBTricks = newTeamBTricks,
+            personalTricksWon = newPersonalTricks
         )
 
         // Check Early Failure (Section 9)
@@ -993,7 +1008,9 @@ object CourtPieceEngine {
             }
             state.copy(
                 finalBid = raisedBid,
-                finalBidTarget = raisedBid.value
+                finalBidTarget = raisedBid.value,
+                highestPersonalBidBySeat = state.highestPersonalBidBySeat + (seatIndex to raisedBid),
+                midHandRaised = true
             )
         } else {
             state
@@ -1137,8 +1154,12 @@ object CourtPieceEngine {
             courtPenaltyDeltaB = 0,
             message = "Final-card Joker disqualification! ${seatLabel(state, leaderSeat)} held only the Joker to lead Trick 8. No points awarded."
         )
+        val nextPhase = if (state.isSingleHandMode) GamePhase.MATCH_OVER else GamePhase.HAND_FINISHED
+        val dqWinningTeam = if (state.isSingleHandMode) 1 - teamForSeat(leaderSeat) else state.winningTeam
         return state.copy(
-            phase = GamePhase.HAND_FINISHED,
+            phase = nextPhase,
+            winningTeam = dqWinningTeam,
+            disqualifierSeatIndex = leaderSeat,
             currentTurnSeatIndex = leaderSeat,
             trumpRevealed = if (wasReservedJoker) true else state.trumpRevealed,
             revealedThisTrickByCaller = false,
@@ -1301,14 +1322,20 @@ object CourtPieceEngine {
             message = message
         )
 
-        val winningTeam = when {
-            newNormA >= NORMAL_PENALTY_GAME_OVER_LIMIT -> 1
-            newNormB >= NORMAL_PENALTY_GAME_OVER_LIMIT -> 0
-            else -> null
+        val winningTeam = if (state.isSingleHandMode) {
+            if (succeeded) biddingTeam else (1 - biddingTeam)
+        } else {
+            when {
+                newNormA >= NORMAL_PENALTY_GAME_OVER_LIMIT -> 1
+                newNormB >= NORMAL_PENALTY_GAME_OVER_LIMIT -> 0
+                else -> null
+            }
         }
 
         val nextPhase = if (winningTeam != null) GamePhase.MATCH_OVER else GamePhase.HAND_FINISHED
-        val finalMessage = if (winningTeam != null) {
+        val finalMessage = if (state.isSingleHandMode) {
+            "$message Single-hand Quick Match complete!"
+        } else if (winningTeam != null) {
             val loserName = if (winningTeam == 1) "Team A" else "Team B"
             val winnerName = if (winningTeam == 0) "Team A" else "Team B"
             "$message $loserName reached $NORMAL_PENALTY_GAME_OVER_LIMIT+ normal penalties — $winnerName wins the match!"

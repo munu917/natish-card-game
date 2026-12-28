@@ -16,21 +16,26 @@ sealed interface BotAction {
 
 object CourtPieceBotAi {
 
-    fun decideNextAction(state: CourtPieceGameState, seatIndex: Int): BotAction {
+    fun decideNextAction(
+        state: CourtPieceGameState,
+        seatIndex: Int,
+        difficulty: AiDifficulty = AiDifficulty.BALANCED,
+        profile: AdaptiveAiProfile? = null
+    ): BotAction {
         if (CourtPieceEngine.isSeatObserver(state, seatIndex)) {
             error("Observer seat $seatIndex cannot act during Naresh Court.")
         }
         return when (state.phase) {
-            GamePhase.NORMAL_AUCTION -> BotAction.Bid(chooseAuctionBid(state, seatIndex))
+            GamePhase.NORMAL_AUCTION -> BotAction.Bid(chooseAuctionBid(state, seatIndex, difficulty, profile))
             GamePhase.TRUMP_SELECTION -> chooseTrumpAction(state, seatIndex)
             GamePhase.TRUMP_PICKER_SELECTION -> BotAction.PickTrumpFromThree(chooseTrumpPickerIndex(state, seatIndex))
             GamePhase.NARESH_COURT_DECISION -> BotAction.DecideNareshCourt(chooseNareshCourt(state, seatIndex))
-            GamePhase.MID_HAND_BIDDING -> BotAction.MidHandBid(chooseMidHandRaise(state, seatIndex))
+            GamePhase.MID_HAND_BIDDING -> BotAction.MidHandBid(chooseMidHandRaise(state, seatIndex, difficulty, profile))
             GamePhase.TRICK_PLAYING -> {
-                if (shouldRevealTrump(state, seatIndex)) {
+                if (shouldRevealTrump(state, seatIndex, difficulty, profile)) {
                     BotAction.RevealTrump
                 } else {
-                    BotAction.PlayCard(chooseCardToPlay(state, seatIndex).id)
+                    BotAction.PlayCard(chooseCardToPlay(state, seatIndex, difficulty, profile).id)
                 }
             }
             GamePhase.TRUMP_REVEAL_CHECK,
@@ -41,7 +46,12 @@ object CourtPieceBotAi {
         }
     }
 
-    fun chooseAuctionBid(state: CourtPieceGameState, seatIndex: Int): BidLevel? {
+    fun chooseAuctionBid(
+        state: CourtPieceGameState,
+        seatIndex: Int,
+        difficulty: AiDifficulty = AiDifficulty.BALANCED,
+        profile: AdaptiveAiProfile? = null
+    ): BidLevel? {
         val hand = state.handForSeat(seatIndex)
         val strength = evaluateFiveCardStrength(hand)
         val validBids = CourtPieceEngine.validNormalBids(state)
@@ -55,17 +65,25 @@ object CourtPieceBotAi {
         // Don't outbid teammate unless hand is dominant
         if (partnerHoldingBid && strength < 5.6) return null
 
+        val skill = (profile ?: AdaptiveAiProfile()).effectiveSkill(difficulty)
+        // Adaptive calibration gently tightens/loosens bidding based on observed opponent high-bid rate
+        val cautionOffset = if (difficulty == AiDifficulty.ADAPTIVE && (profile?.observedHighBidRate ?: 0.3) > 0.55) 0.25 else 0.0
+        val effectiveStrength = strength + (skill - 0.5) * 0.25 - cautionOffset
+
         val maxComfortValue = when {
-            strength >= 6.8 -> 8
-            strength >= 5.4 -> 7
-            strength >= 4.2 -> 6
-            strength >= 3.1 -> 5
+            effectiveStrength >= 6.8 -> 8
+            effectiveStrength >= 5.4 -> 7
+            effectiveStrength >= 4.2 -> 6
+            effectiveStrength >= 3.1 -> 5
             else -> 0
         }
 
-        // If nobody has bid yet and bot is dealer's team or decent hand, allow cautious 5
-        val targetBid = validBids.firstOrNull { it.value <= maxComfortValue }
-        return targetBid
+        // Relaxed bots occasionally pass marginal 5-bids
+        if (difficulty == AiDifficulty.RELAXED && maxComfortValue == 5 && effectiveStrength < 3.4) {
+            return null
+        }
+
+        return validBids.firstOrNull { it.value <= maxComfortValue }
     }
 
     fun chooseTrumpAction(state: CourtPieceGameState, seatIndex: Int): BotAction {
@@ -126,15 +144,31 @@ object CourtPieceBotAi {
         return hasJoker && aces >= 3 && (aces + kings) >= 5
     }
 
-    fun chooseMidHandRaise(state: CourtPieceGameState, seatIndex: Int): BidLevel? {
+    fun chooseMidHandRaise(
+        state: CourtPieceGameState,
+        seatIndex: Int,
+        difficulty: AiDifficulty = AiDifficulty.BALANCED,
+        profile: AdaptiveAiProfile? = null
+    ): BidLevel? {
         val raises = CourtPieceEngine.validMidHandRaises(state)
         if (raises.isEmpty()) return null
         val myTeam = CourtPieceEngine.teamForSeat(seatIndex)
         val currentTricks = if (myTeam == 0) state.teamATricks else state.teamBTricks
         val hand = state.handForSeat(seatIndex)
-        val sureWinners = hand.count {
-            it.joker || it.rank == "A" ||
-                (!state.isNareshCourt && it.cardSuit() == state.hiddenTrump.suit && CourtPieceEngine.rankStrength(it.rank) >= 12)
+
+        // FAIRNESS FIX: Only know the trump suit if revealed publicly OR this bot is the bidder who called it!
+        val canKnowTrump = state.trumpRevealed || seatIndex == state.bidderSeatIndex
+        val knownTrumpSuit = if (!state.isNareshCourt && canKnowTrump) state.hiddenTrump.suit else CardSuit.NONE
+
+        val skill = (profile ?: AdaptiveAiProfile()).effectiveSkill(difficulty)
+        val sureWinners = hand.count { card ->
+            card.joker ||
+                card.rank == "A" ||
+                (knownTrumpSuit != CardSuit.NONE &&
+                    card.cardSuit() == knownTrumpSuit &&
+                    CourtPieceEngine.rankStrength(card.rank) >= 12) ||
+                (skill >= 0.65 && !card.joker &&
+                    PublicCardTracker.isPubliclyHighestRemainingInSuit(card, state, hand))
         }
         val nextBid = raises.first()
         return if (currentTricks + sureWinners >= nextBid.value && nextBid != BidLevel.COURT) {
@@ -144,7 +178,12 @@ object CourtPieceBotAi {
         }
     }
 
-    private fun shouldRevealTrump(state: CourtPieceGameState, seatIndex: Int): Boolean {
+    private fun shouldRevealTrump(
+        state: CourtPieceGameState,
+        seatIndex: Int,
+        difficulty: AiDifficulty = AiDifficulty.BALANCED,
+        profile: AdaptiveAiProfile? = null
+    ): Boolean {
         if (!CourtPieceEngine.canRevealTrump(state, seatIndex)) return false
         val hand = state.handForSeat(seatIndex)
         val myTeam = CourtPieceEngine.teamForSeat(seatIndex)
@@ -162,33 +201,77 @@ object CourtPieceBotAi {
             CourtPieceEngine.teamForSeat(currentWinnerSeat) == myTeam
         if (partnerWinning) return false
 
+        val skill = (profile ?: AdaptiveAiProfile()).effectiveSkill(difficulty)
         // Caller knows hidden trump and reveals when holding a trump suit card (or reserved picker card)
         if (seatIndex == state.bidderSeatIndex) {
-            return state.hiddenTrump.suit != CardSuit.NONE && (
+            val hasTrump = state.hiddenTrump.suit != CardSuit.NONE && (
                 hand.any { !it.joker && it.cardSuit() == state.hiddenTrump.suit } ||
                     (state.usedTrumpPicker &&
                         state.pickedTrumpCard != null &&
                         !state.pickedTrumpCard.joker &&
                         state.pickedTrumpCard.cardSuit() == state.hiddenTrump.suit)
                 )
+            if (!hasTrump) return false
+            // Tactical/Expert callers preserve hidden trump on low-stakes trick 1 if opponent isn't threatening
+            if (skill >= 0.70 && state.totalTricksPlayed == 0 && state.currentTrick.none { it.card.rank == "A" || it.card.rank == "K" }) {
+                return false
+            }
+            return true
         }
 
         // Non-caller bot does not peek at hidden trump; reveal if trick isn't already lost to Joker
         return state.currentTrick.none { it.card.joker } && hand.isNotEmpty()
     }
 
-    fun chooseCardToPlay(state: CourtPieceGameState, seatIndex: Int): PlayingCard {
+    fun chooseCardToPlay(
+        state: CourtPieceGameState,
+        seatIndex: Int,
+        difficulty: AiDifficulty = AiDifficulty.BALANCED,
+        profile: AdaptiveAiProfile? = null
+    ): PlayingCard {
         val legal = CourtPieceEngine.legalCardsToPlay(state, seatIndex)
         require(legal.isNotEmpty()) {
             "No legal cards available for seat $seatIndex in phase ${state.phase}"
         }
         if (legal.size == 1) return legal.first()
 
+        val hand = state.handForSeat(seatIndex)
+        val skill = (profile ?: AdaptiveAiProfile()).effectiveSkill(difficulty)
+        val trumpKnown = !state.isNareshCourt && (state.trumpRevealed || seatIndex == state.bidderSeatIndex)
+        val knownTrumpSuit = if (trumpKnown) state.hiddenTrump.suit else CardSuit.NONE
+        val useCardTracking = skill >= 0.65
+
         // Leading
         if (state.currentTrick.isEmpty()) {
             val nonJokers = legal.filterNot { it.joker }
             val candidates = nonJokers.ifEmpty { legal }
-            // Lead an Ace if held, otherwise mid-low card
+
+            if (useCardTracking) {
+                // Public-knowledge lead: prefer guaranteed highest remaining non-trump card first
+                val nonTrumpWinners = candidates.filter { c ->
+                    (knownTrumpSuit == CardSuit.NONE || c.cardSuit() != knownTrumpSuit) &&
+                        PublicCardTracker.isPubliclyHighestRemainingInSuit(c, state, hand)
+                }
+                if (nonTrumpWinners.isNotEmpty()) {
+                    // Prefer suit with fewer cards played so opponents are less likely to ruff
+                    return nonTrumpWinners.minBy { PublicCardTracker.countPlayedInSuit(it.cardSuit(), state) }
+                }
+                // In late tricks, cash publicly known high trump if Joker already played
+                if (knownTrumpSuit != CardSuit.NONE && state.totalTricksPlayed >= 5 && PublicCardTracker.hasJokerBeenPlayed(state)) {
+                    val winningTrump = candidates.filter {
+                        it.cardSuit() == knownTrumpSuit &&
+                            PublicCardTracker.isPubliclyHighestRemainingInSuit(it, state, hand)
+                    }
+                    if (winningTrump.isNotEmpty()) return winningTrump.maxBy { CourtPieceEngine.rankStrength(it.rank) }
+                }
+                // Otherwise lead from longest non-trump suit, avoiding gifting Ace-less high cards
+                val nonTrump = candidates.filter { knownTrumpSuit == CardSuit.NONE || it.cardSuit() != knownTrumpSuit }
+                val pool = nonTrump.ifEmpty { candidates }
+                val longestSuit = pool.groupBy { it.cardSuit() }.maxByOrNull { it.value.size }?.value ?: pool
+                return longestSuit.minBy { CourtPieceEngine.rankStrength(it.rank) }
+            }
+
+            // Relaxed / Balanced default lead: Ace if held, otherwise mid-low card
             return candidates.firstOrNull { it.rank == "A" }
                 ?: candidates.minBy { CourtPieceEngine.rankStrength(it.rank) }
         }
@@ -208,11 +291,20 @@ object CourtPieceBotAi {
             val nonTrumpNonJoker = legal.filter {
                 !it.joker && (state.isNareshCourt || !state.trumpRevealed || it.cardSuit() != state.hiddenTrump.suit)
             }
-            return (nonTrumpNonJoker.ifEmpty { legal })
-                .minBy { if (it.joker) 100 else CourtPieceEngine.rankStrength(it.rank) }
+            val pool = nonTrumpNonJoker.ifEmpty { legal }
+            // Tactical/Expert players avoid discarding a lone high stopper (e.g., King when Ace hasn't been played)
+            return if (useCardTracking) {
+                pool.minBy { card ->
+                    val base = if (card.joker) 100 else CourtPieceEngine.rankStrength(card.rank)
+                    val isUnplayedAce = !card.joker && card.rank == "K" && !PublicCardTracker.hasAceBeenPlayed(card.cardSuit(), state)
+                    if (isUnplayedAce) base + 20 else base
+                }
+            } else {
+                pool.minBy { if (it.joker) 100 else CourtPieceEngine.rankStrength(it.rank) }
+            }
         }
 
-        // Opponent is winning: find cheapest card that takes the lead
+        // Opponent is winning: find cheapest card that takes the lead (using ONLY public state.trumpRevealed!)
         val winningCards = legal.filter { candidate ->
             val simulated = state.currentTrick + com.example.data.model.TrickCard(
                 seatIndex = seatIndex,
@@ -228,11 +320,19 @@ object CourtPieceBotAi {
             ) == seatIndex
         }
 
-        return if (winningCards.isNotEmpty()) {
-            winningCards.minBy { if (it.joker) 100 else CourtPieceEngine.rankStrength(it.rank) }
-        } else {
-            legal.minBy { if (it.joker) 100 else CourtPieceEngine.rankStrength(it.rank) }
+        if (winningCards.isNotEmpty()) {
+            // Relaxed bots occasionally conserve trump/Joker on early tricks
+            if (difficulty == AiDifficulty.RELAXED && state.totalTricksPlayed < 3) {
+                val cheapWin = winningCards.firstOrNull { !it.joker && it.rank != "A" }
+                if (cheapWin != null) return cheapWin
+            }
+            // Tactical/Expert save Joker unless it's late or necessary
+            val nonJokerWins = winningCards.filterNot { it.joker }
+            val pickPool = if (useCardTracking && nonJokerWins.isNotEmpty()) nonJokerWins else winningCards
+            return pickPool.minBy { if (it.joker) 100 else CourtPieceEngine.rankStrength(it.rank) }
         }
+
+        return legal.minBy { if (it.joker) 100 else CourtPieceEngine.rankStrength(it.rank) }
     }
 
     private fun evaluateFiveCardStrength(cards: List<PlayingCard>): Double {

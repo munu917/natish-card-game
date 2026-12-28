@@ -5,15 +5,13 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="datastore/natish_guest_profile.preferences_pb" />
+        <exclude domain="file" path="datastore/natish_update_settings.preferences_pb" />
+        <exclude domain="sharedpref" path="com.google.firebase.auth.api.Store" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="datastore/natish_guest_profile.preferences_pb" />
+        <exclude domain="file" path="datastore/natish_update_settings.preferences_pb" />
+        <exclude domain="sharedpref" path="com.google.firebase.auth.api.Store" />
     </device-transfer>
-    -->
 </data-extraction-rules>

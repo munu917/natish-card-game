@@ -30,7 +30,8 @@ class AppUpdateViewModel(
     private val canRequestPackageInstalls: () -> Boolean,
     connectivityFlow: Flow<Boolean> = emptyFlow(),
     private val isNetworkConnected: () -> Boolean = { true },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val enableSelfUpdate: Boolean = true
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(UpdateUiState(installedVersion = installedVersion))
@@ -54,7 +55,7 @@ class AppUpdateViewModel(
         }
         viewModelScope.launch {
             connectivityFlow.collect { connected ->
-                if (connected && hasAttemptedAutoCheck && !hasCompletedAutoCheck) {
+                if (enableSelfUpdate && connected && hasAttemptedAutoCheck && !hasCompletedAutoCheck) {
                     checkOnLaunchIfNeeded()
                 }
             }
@@ -62,6 +63,7 @@ class AppUpdateViewModel(
     }
 
     fun checkOnLaunchIfNeeded() {
+        if (!enableSelfUpdate) return
         hasAttemptedAutoCheck = true
         if (hasCompletedAutoCheck || hasDownloadFailedThisSession || isAutoCheckInFlight || _uiState.value.isChecking) return
 
@@ -129,6 +131,7 @@ class AppUpdateViewModel(
     }
 
     fun checkManually() {
+        if (!enableSelfUpdate) return
         if (_uiState.value.isChecking || _uiState.value.isDownloading) return
 
         autoCheckJob?.cancel()

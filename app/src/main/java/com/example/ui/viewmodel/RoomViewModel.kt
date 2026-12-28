@@ -216,6 +216,17 @@ class RoomViewModel(
             courtPenaltyB = room.courtPenaltyB,
             winningTeam = room.winningTeam.takeIf { it >= 0 },
             lastHandSummary = summary,
+            isSingleHandMode = room.isSingleHandMode,
+            personalTricksWon = room.personalTricksByUid.mapNotNull { (uidKey, count) ->
+                room.seats.firstOrNull { it.uid == uidKey }?.seatIndex?.let { it to count }
+            }.toMap(),
+            highestPersonalBidBySeat = room.personalHighestBidByUid.mapNotNull { (uidKey, bidName) ->
+                val seatIdx = room.seats.firstOrNull { it.uid == uidKey }?.seatIndex
+                val bidLevel = BidLevel.fromRaw(bidName)
+                if (seatIdx != null && bidLevel != null) seatIdx to bidLevel else null
+            }.toMap(),
+            midHandRaised = room.midHandRaised,
+            disqualifierSeatIndex = room.seats.firstOrNull { it.uid == room.disqualifierUid }?.seatIndex ?: -1,
             statusMessage = room.statusMessage
         )
     }.stateIn(

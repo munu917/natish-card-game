@@ -38,10 +38,35 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.security.SecureRandom
 
+interface LobbyDataSource {
+    fun observeUserProfile(userId: String): Flow<UserProfile?>
+    fun observeActiveRooms(userId: String): Flow<List<GameRoom>>
+    suspend fun recordSignInSession(defaultName: String, avatarIndex: Int = 0): Result<UserProfile>
+    suspend fun applyGuestUpgradeProfile(
+        guestDisplayName: String,
+        guestAvatarIndex: Int,
+        fallbackDefaultName: String
+    ): Result<UserProfile>
+    suspend fun ensureUserProfile(defaultName: String, avatarIndex: Int = 0): Result<UserProfile>
+    suspend fun updateUserProfile(displayName: String, avatarIndex: Int): Result<Unit>
+    suspend fun createRoom(
+        roomName: String,
+        playerCount: Int,
+        hostDisplayName: String,
+        hostAvatarIndex: Int
+    ): Result<String>
+    suspend fun joinRoomByCode(
+        rawCode: String,
+        displayName: String,
+        avatarIndex: Int
+    ): Result<String>
+    suspend fun deleteUserAccountData(): Result<Unit>
+}
+
 class CourtPieceRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
-) {
+) : LobbyDataSource {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -64,7 +89,7 @@ class CourtPieceRepository(
         }
     }
 
-    fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
+    override fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
         if (userId.isBlank()) {
             emit(null)
             return@flow
@@ -90,7 +115,7 @@ class CourtPieceRepository(
         )
     }
 
-    fun observeActiveRooms(userId: String): Flow<List<GameRoom>> = flow {
+    override fun observeActiveRooms(userId: String): Flow<List<GameRoom>> = flow {
         if (userId.isBlank()) {
             emit(emptyList())
             return@flow
@@ -261,7 +286,7 @@ class CourtPieceRepository(
         }
     }
 
-    suspend fun recordSignInSession(defaultName: String, avatarIndex: Int = 0): Result<UserProfile> {
+    override suspend fun recordSignInSession(defaultName: String, avatarIndex: Int): Result<UserProfile> {
         var path = "users"
         return try {
             val uid = requireUserId()
@@ -333,7 +358,7 @@ class CourtPieceRepository(
         }
     }
 
-    suspend fun ensureUserProfile(defaultName: String, avatarIndex: Int = 0): Result<UserProfile> {
+    override suspend fun ensureUserProfile(defaultName: String, avatarIndex: Int): Result<UserProfile> {
         var path = "users"
         return try {
             val uid = requireUserId()
@@ -364,7 +389,7 @@ class CourtPieceRepository(
         }
     }
 
-    suspend fun updateUserProfile(displayName: String, avatarIndex: Int): Result<Unit> {
+    override suspend fun updateUserProfile(displayName: String, avatarIndex: Int): Result<Unit> {
         var path = "users"
         return try {
             val uid = requireUserId()
@@ -387,7 +412,230 @@ class CourtPieceRepository(
         }
     }
 
-    suspend fun createRoom(
+    override suspend fun applyGuestUpgradeProfile(
+        guestDisplayName: String,
+        guestAvatarIndex: Int,
+        fallbackDefaultName: String
+    ): Result<UserProfile> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid"
+            val docRef = db.collection("users").document(uid)
+            val trimmedGuest = guestDisplayName.trim()
+            val hasCustomGuestName = trimmedGuest.isNotBlank() &&
+                !trimmedGuest.equals("Guest Player", ignoreCase = true)
+            val safeAvatar = guestAvatarIndex.coerceIn(0, 11)
+            val chosenInitialName = if (hasCustomGuestName) {
+                sanitizeName(trimmedGuest)
+            } else {
+                sanitizeName(fallbackDefaultName)
+            }
+
+            val profile = db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) {
+                    val payload = mapOf(
+                        "userId" to uid,
+                        "displayName" to chosenInitialName,
+                        "avatarIndex" to safeAvatar,
+                        "activeRoomId" to "",
+                        "firstSignInAt" to FieldValue.serverTimestamp(),
+                        "lastSignInAt" to FieldValue.serverTimestamp(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    tx.set(docRef, payload)
+                    UserProfile(
+                        id = uid,
+                        userId = uid,
+                        displayName = chosenInitialName,
+                        avatarIndex = safeAvatar,
+                        activeRoomId = ""
+                    )
+                } else {
+                    val updates = mutableMapOf<String, Any>(
+                        "lastSignInAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (hasCustomGuestName) {
+                        updates["displayName"] = sanitizeName(trimmedGuest)
+                    }
+                    if (safeAvatar != 0 || snap.getLong("avatarIndex") == null) {
+                        updates["avatarIndex"] = safeAvatar
+                    }
+                    if (snap.getTimestamp("createdAt") == null) {
+                        updates["createdAt"] = FieldValue.serverTimestamp()
+                    }
+                    if (snap.getTimestamp("firstSignInAt") == null) {
+                        updates["firstSignInAt"] = FieldValue.serverTimestamp()
+                    }
+                    if (snap.getString("activeRoomId") == null) {
+                        updates["activeRoomId"] = ""
+                    }
+                    if (snap.getString("userId") != uid) {
+                        updates["userId"] = uid
+                    }
+                    tx.update(docRef, updates)
+                    val existing = snap.toObject(
+                        UserProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ) ?: UserProfile(id = uid, userId = uid)
+                    existing.copy(
+                        displayName = if (hasCustomGuestName) sanitizeName(trimmedGuest) else existing.displayName,
+                        avatarIndex = if (safeAvatar != 0) safeAvatar else existing.avatarIndex
+                    )
+                }
+            }.await()
+
+            Result.success(profile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteUserAccountData(): Result<Unit> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            path = "rooms"
+            val cleanupErrors = mutableListOf<String>()
+
+            suspend fun runCleanupStep(label: String, block: suspend () -> Unit) {
+                try {
+                    block()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+                    if (e.code != com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND) {
+                        cleanupErrors.add("$label (${e.code.name})")
+                    }
+                } catch (e: Exception) {
+                    cleanupErrors.add("$label (${e.message ?: e::class.java.simpleName})")
+                }
+            }
+
+            // Clean up user memberships, private room subcollections, and solo-hosted rooms
+            val memberRooms = db.collection("rooms")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+
+            for (doc in memberRooms.documents) {
+                val roomId = doc.id
+                val room = doc.toObject(
+                    GameRoom::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: continue
+                val roomRef = db.collection("rooms").document(roomId)
+
+                runCleanupStep("voiceStreams/$roomId") {
+                    roomRef.collection("voiceStreams").document(uid).delete().await()
+                }
+                runCleanupStep("playerHands/$roomId") {
+                    roomRef.collection("playerHands").document(uid).delete().await()
+                }
+                runCleanupStep("trumpSecret/$roomId") {
+                    roomRef.collection("trumpSecret").document(uid).delete().await()
+                }
+                if (room.hostUid == uid) {
+                    runCleanupStep("dealerPool/$roomId") {
+                        roomRef.collection("dealerPool").document(uid).delete().await()
+                    }
+                }
+
+                if (room.hostUid == uid) {
+                    val codeRef = db.collection("roomCodes").document(room.roomCode)
+                    if (room.memberUids.size <= 1) {
+                        runCleanupStep("deleteRoom/$roomId") {
+                            val batch = db.batch()
+                            batch.delete(roomRef)
+                            if (room.roomCode.isNotBlank()) {
+                                batch.delete(codeRef)
+                            }
+                            batch.commit().await()
+                        }
+                    } else if (room.status != "FINISHED") {
+                        runCleanupStep("closeRoom/$roomId") {
+                            val batch = db.batch()
+                            batch.update(
+                                roomRef,
+                                mapOf(
+                                    "status" to "FINISHED",
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                            if (room.roomCode.isNotBlank()) {
+                                batch.update(
+                                    codeRef,
+                                    mapOf(
+                                        "status" to "CLOSED",
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                            }
+                            batch.commit().await()
+                        }
+                    }
+                } else if (room.status == "WAITING") {
+                    runCleanupStep("leaveRoom/$roomId") {
+                        db.runTransaction { tx ->
+                            val latest = tx.get(roomRef).toObject(
+                                GameRoom::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            ) ?: return@runTransaction
+                            val remainingMembers = latest.memberUids.filterNot { it == uid }
+                            val remainingSeats = latest.seats.filterNot { it.uid == uid }.map { it.toMap() }
+                            val remainingStates = latest.connectionStates.filterKeys { it != uid }
+                            val remainingHeartbeats = latest.heartbeats.filterKeys { it != uid }
+                            tx.update(
+                                roomRef,
+                                mapOf(
+                                    "memberUids" to remainingMembers,
+                                    "seats" to remainingSeats,
+                                    "connectionStates" to remainingStates,
+                                    "heartbeats" to remainingHeartbeats,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }.await()
+                    }
+                } else if (room.status == "PLAYING") {
+                    runCleanupStep("markOffline/$roomId") {
+                        roomRef.update(
+                            mapOf(
+                                "connectionStates.$uid" to "OFFLINE",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+
+            if (cleanupErrors.isNotEmpty()) {
+                val summary = cleanupErrors.take(3).joinToString(", ")
+                val error = IllegalStateException(
+                    "Could not finish removing all room data ($summary). Please check your connection and try again."
+                )
+                handleFirestoreError(error, OperationType.DELETE, path)
+                return Result.failure(error)
+            }
+
+            path = "users/$uid"
+            db.collection("users").document(uid).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun createRoom(
         roomName: String,
         playerCount: Int,
         hostDisplayName: String,
@@ -511,7 +759,7 @@ class CourtPieceRepository(
         }
     }
 
-    suspend fun joinRoomByCode(
+    override suspend fun joinRoomByCode(
         rawCode: String,
         displayName: String,
         avatarIndex: Int
@@ -966,6 +1214,10 @@ class CourtPieceRepository(
                 "winningTeam" to -1,
                 "lastHandOutcome" to "",
                 "lastHandMessage" to "",
+                "personalTricksByUid" to emptyMap<String, Int>(),
+                "personalHighestBidByUid" to emptyMap<String, String>(),
+                "midHandRaised" to false,
+                "disqualifierUid" to "",
                 "seats" to updatedSeats,
                 "statusMessage" to engineState.statusMessage,
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -1025,21 +1277,24 @@ class CourtPieceRepository(
                             val bidderUid = next.highestBidderSeatIndex?.let { bSeat ->
                                 room.seats.firstOrNull { it.seatIndex == bSeat }?.uid.orEmpty()
                             }.orEmpty()
-                            tx.update(
-                                roomRef,
-                                mapOf(
-                                    "phase" to next.phase.name,
-                                    "passedAuctionSeats" to next.passedAuctionSeats.toList(),
-                                    "highestBid" to (next.highestBid?.name ?: ""),
-                                    "highestBidderSeatIndex" to (next.highestBidderSeatIndex ?: -1),
-                                    "bidderSeatIndex" to (next.highestBidderSeatIndex ?: -1),
-                                    "bidderUid" to bidderUid,
-                                    "currentTurnSeatIndex" to next.currentTurnSeatIndex,
-                                    "currentTurnUid" to nextTurnUid,
-                                    "statusMessage" to next.statusMessage,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
+                            val auctionUpdates = mutableMapOf<String, Any?>(
+                                "phase" to next.phase.name,
+                                "passedAuctionSeats" to next.passedAuctionSeats.toList(),
+                                "highestBid" to (next.highestBid?.name ?: ""),
+                                "highestBidderSeatIndex" to (next.highestBidderSeatIndex ?: -1),
+                                "bidderSeatIndex" to (next.highestBidderSeatIndex ?: -1),
+                                "bidderUid" to bidderUid,
+                                "currentTurnSeatIndex" to next.currentTurnSeatIndex,
+                                "currentTurnUid" to nextTurnUid,
+                                "statusMessage" to next.statusMessage,
+                                "updatedAt" to FieldValue.serverTimestamp()
                             )
+                            if (bid != null) {
+                                val nextPersonalBids = room.personalHighestBidByUid.toMutableMap()
+                                nextPersonalBids[uid] = bid.name
+                                auctionUpdates["personalHighestBidByUid"] = nextPersonalBids
+                            }
+                            tx.update(roomRef, auctionUpdates)
                         }
                     }
                 }
@@ -1834,19 +2089,22 @@ class CourtPieceRepository(
                     )
                 } else if (opponentSeats.isNotEmpty() && opponentSeats.all { updatedChecks[it.uid] == false }) {
                     val msg = "Trump Disqualification! $revealerName revealed ${revealedOption.label}, and no opponent holds or has played any ${revealedOption.label} cards. No points awarded."
-                    tx.update(
-                        roomRef,
-                        mapOf(
-                            "phase" to GamePhase.HAND_FINISHED.name,
-                            "revealedThisTrickByCaller" to false,
-                            "trumpPickerAutoPlayOnReturn" to false,
-                            "trumpRevealChecks" to updatedChecks,
-                            "lastHandOutcome" to HandOutcome.DISQUALIFIED_TRUMP_REVEAL.name,
-                            "lastHandMessage" to msg,
-                            "statusMessage" to msg,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                    val revealerUid = room.seats.firstOrNull { it.seatIndex == revealerSeatIndex }?.uid.orEmpty()
+                    val dqUpdates = mutableMapOf<String, Any?>(
+                        "phase" to if (room.isSingleHandMode) GamePhase.MATCH_OVER.name else GamePhase.HAND_FINISHED.name,
+                        "revealedThisTrickByCaller" to false,
+                        "trumpPickerAutoPlayOnReturn" to false,
+                        "trumpRevealChecks" to updatedChecks,
+                        "lastHandOutcome" to HandOutcome.DISQUALIFIED_TRUMP_REVEAL.name,
+                        "lastHandMessage" to msg,
+                        "statusMessage" to msg,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    if (room.isSingleHandMode) {
+                        dqUpdates["disqualifierUid"] = revealerUid
+                        dqUpdates["winningTeam"] = 1 - revealerTeam
+                    }
+                    tx.update(roomRef, dqUpdates)
                 } else {
                     tx.update(
                         roomRef,
@@ -1972,6 +2230,12 @@ class CourtPieceRepository(
                             "winningTeam" to (next.winningTeam ?: -1),
                             "lastHandOutcome" to (next.lastHandSummary?.outcome?.name ?: room.lastHandOutcome),
                             "lastHandMessage" to (next.lastHandSummary?.message ?: room.lastHandMessage),
+                            "personalTricksByUid" to next.personalTricksWon.mapNotNull { (seatIdx, count) ->
+                                room.seats.firstOrNull { it.seatIndex == seatIdx }?.uid?.let { it to count }
+                            }.toMap(),
+                            "disqualifierUid" to (if (next.disqualifierSeatIndex >= 0) {
+                                room.seats.firstOrNull { it.seatIndex == next.disqualifierSeatIndex }?.uid.orEmpty()
+                            } else room.disqualifierUid),
                             "statusMessage" to next.statusMessage,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -2066,22 +2330,25 @@ class CourtPieceRepository(
 
                 if (!room.nareshCourt && room.currentTrick.isEmpty() && picked.joker) {
                     val msg = "Final-card Joker disqualification! $bidderName held only the Joker to lead Trick 8. No points awarded."
-                    tx.update(
-                        roomRef,
-                        mapOf(
-                            "phase" to GamePhase.HAND_FINISHED.name,
-                            "trumpSuit" to TrumpOption.JOKER.name,
-                            "trumpRevealed" to true,
-                            "revealedThisTrickByCaller" to false,
-                            "trumpRevealerSeatIndex" to room.bidderSeatIndex,
-                            "revealedPickerCard" to null,
-                            "trumpPickerAutoPlayOnReturn" to false,
-                            "lastHandOutcome" to HandOutcome.DISQUALIFIED_FINAL_JOKER.name,
-                            "lastHandMessage" to msg,
-                            "statusMessage" to msg,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                    val bidderTeam = if (room.bidderSeatIndex >= 0) room.bidderSeatIndex % 2 else 0
+                    val dqUpdates = mutableMapOf<String, Any?>(
+                        "phase" to if (room.isSingleHandMode) GamePhase.MATCH_OVER.name else GamePhase.HAND_FINISHED.name,
+                        "trumpSuit" to TrumpOption.JOKER.name,
+                        "trumpRevealed" to true,
+                        "revealedThisTrickByCaller" to false,
+                        "trumpRevealerSeatIndex" to room.bidderSeatIndex,
+                        "revealedPickerCard" to null,
+                        "trumpPickerAutoPlayOnReturn" to false,
+                        "lastHandOutcome" to HandOutcome.DISQUALIFIED_FINAL_JOKER.name,
+                        "lastHandMessage" to msg,
+                        "statusMessage" to msg,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    if (room.isSingleHandMode) {
+                        dqUpdates["disqualifierUid"] = room.bidderUid
+                        dqUpdates["winningTeam"] = 1 - bidderTeam
+                    }
+                    tx.update(roomRef, dqUpdates)
                 } else if (isSuitTrump && !opponentPlayedEarlier) {
                     tx.update(
                         roomRef,
@@ -2215,6 +2482,12 @@ class CourtPieceRepository(
                                 "winningTeam" to (next.winningTeam ?: -1),
                                 "lastHandOutcome" to (next.lastHandSummary?.outcome?.name ?: room.lastHandOutcome),
                                 "lastHandMessage" to (next.lastHandSummary?.message ?: room.lastHandMessage),
+                                "personalTricksByUid" to next.personalTricksWon.mapNotNull { (seatIdx, count) ->
+                                    room.seats.firstOrNull { it.seatIndex == seatIdx }?.uid?.let { it to count }
+                                }.toMap(),
+                                "disqualifierUid" to (if (next.disqualifierSeatIndex >= 0) {
+                                    room.seats.firstOrNull { it.seatIndex == next.disqualifierSeatIndex }?.uid.orEmpty()
+                                } else room.disqualifierUid),
                                 "statusMessage" to next.statusMessage,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -2263,18 +2536,22 @@ class CourtPieceRepository(
                     return@runTransaction
                 }
 
-                val seatName = room.seats.firstOrNull { it.uid == uid }?.displayName ?: "Joker Holder"
+                val seatObj = room.seats.firstOrNull { it.uid == uid }
+                val seatName = seatObj?.displayName ?: "Joker Holder"
+                val seatTeam = seatObj?.teamIndex ?: 0
                 val msg = "Final-card Joker disqualification! $seatName held only the Joker to lead Trick 8. No points awarded."
-                tx.update(
-                    roomRef,
-                    mapOf(
-                        "phase" to GamePhase.HAND_FINISHED.name,
-                        "lastHandOutcome" to HandOutcome.DISQUALIFIED_FINAL_JOKER.name,
-                        "lastHandMessage" to msg,
-                        "statusMessage" to msg,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val dqUpdates = mutableMapOf<String, Any?>(
+                    "phase" to if (room.isSingleHandMode) GamePhase.MATCH_OVER.name else GamePhase.HAND_FINISHED.name,
+                    "lastHandOutcome" to HandOutcome.DISQUALIFIED_FINAL_JOKER.name,
+                    "lastHandMessage" to msg,
+                    "statusMessage" to msg,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (room.isSingleHandMode) {
+                    dqUpdates["disqualifierUid"] = uid
+                    dqUpdates["winningTeam"] = 1 - seatTeam
+                }
+                tx.update(roomRef, dqUpdates)
             }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -2331,6 +2608,10 @@ class CourtPieceRepository(
                                 "winningTeam" to (next.winningTeam ?: -1),
                                 "lastHandOutcome" to (next.lastHandSummary?.outcome?.name ?: room.lastHandOutcome),
                                 "lastHandMessage" to (next.lastHandSummary?.message ?: room.lastHandMessage),
+                                "midHandRaised" to next.midHandRaised,
+                                "personalHighestBidByUid" to next.highestPersonalBidBySeat.mapNotNull { (seatIdx, b) ->
+                                    room.seats.firstOrNull { it.seatIndex == seatIdx }?.uid?.let { it to b.name }
+                                }.toMap(),
                                 "statusMessage" to next.statusMessage,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -2549,6 +2830,17 @@ class CourtPieceRepository(
             courtPenaltyA = room.courtPenaltyA,
             courtPenaltyB = room.courtPenaltyB,
             winningTeam = room.winningTeam.takeIf { it >= 0 },
+            isSingleHandMode = room.isSingleHandMode,
+            personalTricksWon = room.personalTricksByUid.mapNotNull { (uidKey, count) ->
+                room.seats.firstOrNull { it.uid == uidKey }?.seatIndex?.let { it to count }
+            }.toMap(),
+            highestPersonalBidBySeat = room.personalHighestBidByUid.mapNotNull { (uidKey, bidName) ->
+                val seatIdx = room.seats.firstOrNull { it.uid == uidKey }?.seatIndex
+                val bidLevel = BidLevel.fromRaw(bidName)
+                if (seatIdx != null && bidLevel != null) seatIdx to bidLevel else null
+            }.toMap(),
+            midHandRaised = room.midHandRaised,
+            disqualifierSeatIndex = room.seats.firstOrNull { it.uid == room.disqualifierUid }?.seatIndex ?: -1,
             statusMessage = room.statusMessage
         )
     }

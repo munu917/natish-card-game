@@ -9,23 +9,37 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-class NetworkMonitor(context: Context) {
+interface ConnectivityStatusSource {
+    fun isCurrentlyConnected(): Boolean
+    fun observeConnectivity(): Flow<Boolean>
+}
+
+internal fun hasValidatedInternet(capabilities: NetworkCapabilities?): Boolean {
+    if (capabilities == null) return false
+    return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}
+
+internal fun hasValidatedInternetFlags(hasInternet: Boolean, hasValidated: Boolean): Boolean =
+    hasInternet && hasValidated
+
+class NetworkMonitor(context: Context) : ConnectivityStatusSource {
     private val appContext = context.applicationContext
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
-    fun isCurrentlyConnected(): Boolean {
+    override fun isCurrentlyConnected(): Boolean {
         val activeNetwork = connectivityManager.activeNetwork ?: return false
-        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
+        return hasValidatedInternet(capabilities)
     }
 
-    fun observeConnectivity(): Flow<Boolean> = callbackFlow {
+    override fun observeConnectivity(): Flow<Boolean> = callbackFlow {
         trySend(isCurrentlyConnected())
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                trySend(true)
+                trySend(isCurrentlyConnected())
             }
 
             override fun onLost(network: Network) {
@@ -36,7 +50,7 @@ class NetworkMonitor(context: Context) {
                 network: Network,
                 networkCapabilities: NetworkCapabilities
             ) {
-                trySend(networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                trySend(hasValidatedInternet(networkCapabilities))
             }
         }
 

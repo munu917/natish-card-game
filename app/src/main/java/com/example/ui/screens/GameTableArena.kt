@@ -80,6 +80,7 @@ import com.example.game.CourtPieceEngine
 import com.example.game.CourtPieceGameState
 import com.example.game.GamePhase
 import com.example.game.TrumpOption
+import com.example.ui.components.AiSeatChip
 import com.example.ui.components.FramedRoyalAvatar
 import com.example.ui.components.LuxuryOvalCardTable
 import com.example.ui.components.MiniCardBackFan
@@ -249,6 +250,8 @@ internal fun PlayableTableArena(
         val trickCardWPx = with(density) { trickCardW.toPx() }
         val trickCardHPx = with(density) { trickCardH.toPx() }
 
+        var lastReportedSlotCenter by remember { mutableStateOf<Offset?>(null) }
+
         // Center Trick Display & Trick Collection Layer
         Box(
             modifier = Modifier
@@ -259,7 +262,14 @@ internal fun PlayableTableArena(
                             x = coords.size.width / 2f,
                             y = coords.size.height / 2f + myTrickOffsetYPx
                         )
-                        onReportMyTrickSlot(centerInRoot, trickCardWPx, trickCardHPx)
+                        val prev = lastReportedSlotCenter
+                        if (prev == null ||
+                            kotlin.math.abs(prev.x - centerInRoot.x) > 0.5f ||
+                            kotlin.math.abs(prev.y - centerInRoot.y) > 0.5f
+                        ) {
+                            lastReportedSlotCenter = centerInRoot
+                            onReportMyTrickSlot(centerInRoot, trickCardWPx, trickCardHPx)
+                        }
                     }
                 },
             contentAlignment = Alignment.Center
@@ -336,36 +346,39 @@ internal fun PlayableTableArena(
                 }
             }
 
-            // Winning Trick Collection Glide Overlay
+            // Winning Trick Collection Glide Overlay (animated purely in graphicsLayer phase)
             val activeCollect = collectingTrick
             if (activeCollect != null) {
-                val t = collectProgress.value
                 val winnerRelStep = (activeCollect.winnerSeatIndex - mySeatIndex + gameState.playerCount) % gameState.playerCount
                 val (winAx, winAy) = seatAnchors[winnerRelStep]
                 val winnerTargetOffsetX = (winAx - 0.5f) * wPx * 0.92f
                 val winnerTargetOffsetY = (winAy - 0.5f) * hPx * 0.92f
+                val centerRadiusXPx = with(density) { centerRadiusXDp.toPx() }
+                val centerRadiusYPx = with(density) { centerRadiusYDp.toPx() }
 
                 activeCollect.cards.forEachIndexed { orderIdx, trickCard ->
                     val relStep = (trickCard.seatIndex - mySeatIndex + gameState.playerCount) % gameState.playerCount
                     val (ax, ay) = trickAnchors[relStep]
-                    val startOffsetX = (ax - 0.5f) * 2f * with(density) { centerRadiusXDp.toPx() }
-                    val startOffsetY = (ay - 0.5f) * 2f * with(density) { centerRadiusYDp.toPx() }
-                    val curX = lerp(startOffsetX, winnerTargetOffsetX, t)
-                    val curY = lerp(startOffsetY, winnerTargetOffsetY, t)
-                    val curScale = lerp(1f, 0.34f, t)
-                    val curAlpha = if (t < 0.72f) 1f else lerp(1f, 0f, (t - 0.72f) / 0.28f)
-                    val tilt = lerp(((orderIdx % 3) - 1) * 3.5f, 0f, t)
+                    val startOffsetX = (ax - 0.5f) * 2f * centerRadiusXPx
+                    val startOffsetY = (ay - 0.5f) * 2f * centerRadiusYPx
+                    val startTilt = ((orderIdx % 3) - 1) * 3.5f
 
                     PlayingCardFront(
                         card = trickCard.card,
                         width = trickCardW,
                         height = trickCardH,
-                        fanRotation = tilt,
-                        extraScale = curScale,
                         modifier = Modifier
                             .zIndex(15f)
-                            .offset { IntOffset(curX.roundToInt(), curY.roundToInt()) }
-                            .graphicsLayer { alpha = curAlpha }
+                            .graphicsLayer {
+                                val t = collectProgress.value
+                                val s = lerp(1f, 0.34f, t)
+                                translationX = lerp(startOffsetX, winnerTargetOffsetX, t)
+                                translationY = lerp(startOffsetY, winnerTargetOffsetY, t)
+                                scaleX = s
+                                scaleY = s
+                                rotationZ = lerp(startTilt, 0f, t)
+                                alpha = if (t < 0.72f) 1f else lerp(1f, 0f, (t - 0.72f) / 0.28f)
+                            }
                     )
                 }
             }
@@ -993,21 +1006,21 @@ private fun PlayableSeatPod(
     val online = connectionState == "ONLINE"
     val cardCount = seat?.handCount ?: 0
 
-    val turnAlpha = if (isTurn || isTrickWinner) {
+    val turnPulseState = if (isTurn || isTrickWinner) {
         val infiniteTransition = rememberInfiniteTransition(label = "turnPulse")
-        val pulse by infiniteTransition.animateFloat(
-            initialValue = 0.60f,
+        infiniteTransition.animateFloat(
+            initialValue = 0.55f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
-                animation = tween(820, easing = FastOutSlowInEasing),
+                animation = tween(760, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "turnAlpha"
         )
-        pulse
     } else {
-        0.55f
+        null
     }
+    val turnAlpha = turnPulseState?.value ?: 0.55f
 
     val plaqueBorder = when {
         isTrickWinner -> GoldHighlight
@@ -1035,7 +1048,8 @@ private fun PlayableSeatPod(
                         teamIndex = teamIndex,
                         size = if (isYou) 36.dp else 38.dp,
                         isActiveTurn = isTurn,
-                        isTrickWinner = isTrickWinner
+                        isTrickWinner = isTrickWinner,
+                        externalPulseAlpha = turnPulseState?.let { state -> { state.value } }
                     )
                     // Online indicator dot on bottom-left of avatar
                     Box(
@@ -1106,6 +1120,9 @@ private fun PlayableSeatPod(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 64.dp)
                 )
+                if (!isYou && seat?.isBot == true) {
+                    AiSeatChip(label = "AI")
+                }
                 TeamBadgeChip(label = if (teamIndex == 0) "A" else "B", color = teamColor)
                 if (!isYou && cardCount > 0) {
                     Text(

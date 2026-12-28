@@ -488,9 +488,15 @@ class AppUpdateTest {
     fun repositoryDetectsOfficialMunu917ReleaseV20FromV14AndStopsRePromptingOnceInstalled() = runTest {
         val cacheDir = tempFolder.newFolder("updates_v20")
         val releaseManifestUrl = "https://github.com/munu917/natish-card-game/releases/latest/download/version.json"
-        val manifestFile = listOf(File("version.json"), File("../version.json")).firstOrNull { it.exists() }
-        assertNotNull("Expected root version.json to exist", manifestFile)
-        val releaseJson = manifestFile!!.readText()
+        val releaseJson = """
+            {
+              "versionCode": 6,
+              "versionName": "2.0",
+              "apkUrl": "https://github.com/munu917/natish-card-game/releases/download/v2.0/Natish-Card-Game-v2.0.apk",
+              "releaseNotes": "- Version 2.0 graphical overhaul and Trump refinement.",
+              "sha256": ""
+            }
+        """.trimIndent()
 
         val transport = FakeUpdateTransport(
             textResponses = mapOf(releaseManifestUrl to HttpTextResponse(200, releaseJson)),
@@ -527,5 +533,100 @@ class AppUpdateTest {
         )
         val outcomeV20 = repoForV20.checkForUpdate(UpdateSettings(githubRepo = "munu917/natish-card-game"))
         assertTrue(outcomeV20 is UpdateCheckOutcome.UpToDate)
+    }
+
+    @Test
+    fun repositoryDetectsOfficialMunu917ReleaseV21FromV20AndStopsRePromptingOnceInstalled() = runTest {
+        val cacheDir = tempFolder.newFolder("updates_v21")
+        val releaseManifestUrl = "https://github.com/munu917/natish-card-game/releases/latest/download/version.json"
+        val releaseJson = """
+            {
+              "versionCode": 7,
+              "versionName": "2.1",
+              "apkUrl": "https://github.com/munu917/natish-card-game/releases/download/v2.1/Natish-Card-Game-v2.1.apk",
+              "releaseNotes": "- Offline Guest Mode, Account & Privacy Controls, and 60 FPS optimizations."
+            }
+        """.trimIndent()
+
+        val transport = FakeUpdateTransport(
+            textResponses = mapOf(releaseManifestUrl to HttpTextResponse(200, releaseJson)),
+            downloadBehavior = { _, dest, progress ->
+                dest.writeBytes(ByteArray(2048))
+                progress(2048L, 2048L)
+            }
+        )
+
+        val repoForV20 = AppUpdateRepository(
+            transport = transport,
+            apkVerifier = FakeApkVerifier(ApkVerificationResult.Valid),
+            updatesCacheDir = cacheDir,
+            installedVersion = installed.copy(versionCode = 6L, versionName = "2.0")
+        )
+        val outcomeV20 = repoForV20.checkForUpdate(UpdateSettings(githubRepo = "munu917/natish-card-game"))
+        assertTrue(outcomeV20 is UpdateCheckOutcome.UpdateAvailable)
+        val manifest = (outcomeV20 as UpdateCheckOutcome.UpdateAvailable).manifest
+        assertEquals(7L, manifest.versionCode)
+        assertEquals("2.1", manifest.versionName)
+        assertEquals(
+            "https://github.com/munu917/natish-card-game/releases/download/v2.1/Natish-Card-Game-v2.1.apk",
+            manifest.apkUrl
+        )
+
+        val dlOutcome = repoForV20.downloadAndVerifyUpdate(manifest, { _, _ -> }, {})
+        assertTrue(dlOutcome is UpdateDownloadOutcome.Verified)
+
+        val repoForV21 = AppUpdateRepository(
+            transport = transport,
+            apkVerifier = FakeApkVerifier(ApkVerificationResult.Valid),
+            updatesCacheDir = cacheDir,
+            installedVersion = installed.copy(versionCode = 7L, versionName = "2.1")
+        )
+        val outcomeV21 = repoForV21.checkForUpdate(UpdateSettings(githubRepo = "munu917/natish-card-game"))
+        assertTrue(outcomeV21 is UpdateCheckOutcome.UpToDate)
+    }
+
+    @Test
+    fun repositoryDetectsOfficialMunu917ReleaseV30FromV21AndStopsRePromptingOnceInstalled() = runTest {
+        val cacheDir = tempFolder.newFolder("updates_v30")
+        val releaseManifestUrl = "https://github.com/munu917/natish-card-game/releases/latest/download/version.json"
+        val manifestFile = listOf(File("version.json"), File("../version.json")).firstOrNull { it.exists() }
+        assertNotNull("Expected root version.json to exist", manifestFile)
+        val releaseJson = manifestFile!!.readText()
+
+        val transport = FakeUpdateTransport(
+            textResponses = mapOf(releaseManifestUrl to HttpTextResponse(200, releaseJson)),
+            downloadBehavior = { _, dest, progress ->
+                dest.writeBytes(ByteArray(2048))
+                progress(2048L, 2048L)
+            }
+        )
+
+        val repoForV21 = AppUpdateRepository(
+            transport = transport,
+            apkVerifier = FakeApkVerifier(ApkVerificationResult.Valid),
+            updatesCacheDir = cacheDir,
+            installedVersion = installed.copy(versionCode = 7L, versionName = "2.1")
+        )
+        val outcomeV21 = repoForV21.checkForUpdate(UpdateSettings(githubRepo = "munu917/natish-card-game"))
+        assertTrue(outcomeV21 is UpdateCheckOutcome.UpdateAvailable)
+        val manifest = (outcomeV21 as UpdateCheckOutcome.UpdateAvailable).manifest
+        assertEquals(8L, manifest.versionCode)
+        assertEquals("3.0", manifest.versionName)
+        assertEquals(
+            "https://github.com/munu917/natish-card-game/releases/download/v3.0/Natish-Card-Game-v3.0.apk",
+            manifest.apkUrl
+        )
+
+        val dlOutcome = repoForV21.downloadAndVerifyUpdate(manifest, { _, _ -> }, {})
+        assertTrue(dlOutcome is UpdateDownloadOutcome.Verified)
+
+        val repoForV30 = AppUpdateRepository(
+            transport = transport,
+            apkVerifier = FakeApkVerifier(ApkVerificationResult.Valid),
+            updatesCacheDir = cacheDir,
+            installedVersion = installed.copy(versionCode = 8L, versionName = "3.0")
+        )
+        val outcomeV30 = repoForV30.checkForUpdate(UpdateSettings(githubRepo = "munu917/natish-card-game"))
+        assertTrue(outcomeV30 is UpdateCheckOutcome.UpToDate)
     }
 }

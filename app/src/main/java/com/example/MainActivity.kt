@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,21 +68,30 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.auth.GuestProfile
+import com.example.data.auth.GuestProfileStore
 import com.example.data.auth.StartupAuthState
 import com.example.data.auth.authStateFlow
+import com.example.data.auth.findActivity
 import com.example.data.auth.signOutUser
 import com.example.data.auth.verifyPersistedSession
 import com.example.data.model.UiState
 import com.example.data.network.NetworkMonitor
 import com.example.data.repository.CourtPieceRepository
+import com.example.data.repository.QuickMatchRepository
+import com.example.data.repository.RankingRepository
+import com.example.data.repository.SocialRepository
+import com.example.game.AdaptiveAiStore
 import com.example.ui.components.PalaceCardRoomBackground
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BrandingSplashScreen
 import com.example.ui.screens.GameTableScreen
 import com.example.ui.screens.GameTableShowcaseScreen
+import com.example.ui.screens.GuestLobbyScreen
 import com.example.ui.screens.InstallPermissionExplanationDialog
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.OfflineGameTableScreen
+import com.example.ui.screens.PrivacyPolicyDialog
 import com.example.ui.screens.UpdateAvailableDialog
 import com.example.ui.screens.UpdateDownloadProgressDialog
 import com.example.ui.screens.UpdateErrorDialog
@@ -94,6 +104,7 @@ import com.example.ui.theme.GoldRoyal
 import com.example.ui.theme.MutedSage
 import com.example.ui.viewmodel.AppUpdateViewModel
 import com.example.ui.viewmodel.LobbyViewModel
+import com.example.ui.viewmodel.MultiplayerHubViewModel
 import com.example.ui.viewmodel.RoomViewModel
 import com.example.update.AndroidApkVerifier
 import com.example.update.AppUpdateRepository
@@ -108,6 +119,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import java.io.File
 
 const val ROUTE_LOBBY = "lobby"
@@ -131,6 +143,13 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppContent(auth: FirebaseAuth = Firebase.auth) {
     val context = LocalContext.current
+    val appScope = rememberCoroutineScope()
+    val enableSelfUpdate = BuildConfig.ENABLE_SELF_UPDATE
+    val guestProfileStore = remember(context) { GuestProfileStore(context) }
+    val guestProfile by guestProfileStore.profileFlow.collectAsStateWithLifecycle(
+        initialValue = GuestProfile()
+    )
+
     val updateViewModel: AppUpdateViewModel = viewModel(
         factory = viewModelFactory {
             initializer {
@@ -160,7 +179,8 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
                         }
                     },
                     connectivityFlow = networkMonitor.observeConnectivity(),
-                    isNetworkConnected = { networkMonitor.isCurrentlyConnected() }
+                    isNetworkConnected = { networkMonitor.isCurrentlyConnected() },
+                    enableSelfUpdate = enableSelfUpdate
                 )
             }
         }
@@ -178,11 +198,14 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
         updateViewModel.onInstallerReturned()
     }
 
-    LaunchedEffect(updateViewModel) {
-        updateViewModel.checkOnLaunchIfNeeded()
+    LaunchedEffect(updateViewModel, enableSelfUpdate) {
+        if (enableSelfUpdate) {
+            updateViewModel.checkOnLaunchIfNeeded()
+        }
     }
 
-    LaunchedEffect(updateViewModel) {
+    LaunchedEffect(updateViewModel, enableSelfUpdate) {
+        if (!enableSelfUpdate) return@LaunchedEffect
         updateViewModel.installEvents.collect { apkFile ->
             runCatching {
                 if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
@@ -209,6 +232,8 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
     var startupAuthError by remember(auth) { mutableStateOf<String?>(null) }
     var isInitialAuthEmission by remember(auth) { mutableStateOf(true) }
     var unauthOfflinePlayerCount by rememberSaveable { mutableStateOf<Int?>(null) }
+    var unauthShowcasePlayerCount by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showAuthPrivacyDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(auth) {
         auth.authStateFlow().collect { firebaseUser ->
@@ -220,6 +245,7 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
             } else if (verifiedUid == firebaseUser.uid || !isStartupCheck) {
                 verifiedUid = firebaseUser.uid
                 unauthOfflinePlayerCount = null
+                unauthShowcasePlayerCount = null
                 startupAuthError = null
                 startupState = StartupAuthState.Authenticated(firebaseUser)
             } else {
@@ -227,6 +253,7 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
                 if (valid || verifiedUid == firebaseUser.uid) {
                     verifiedUid = firebaseUser.uid
                     unauthOfflinePlayerCount = null
+                    unauthShowcasePlayerCount = null
                     startupAuthError = null
                     startupState = StartupAuthState.Authenticated(firebaseUser)
                 } else {
@@ -254,24 +281,82 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
             }
             is StartupAuthState.Unauthenticated -> {
                 val offlineCount = unauthOfflinePlayerCount
-                if (offlineCount != null) {
-                    OfflineGameTableScreen(
-                        playerCount = offlineCount,
-                        humanDisplayName = "You",
-                        onNavigateBack = { unauthOfflinePlayerCount = null }
-                    )
-                } else {
-                    AuthScreen(
-                        onAuthSuccess = { user ->
-                            verifiedUid = user.uid
-                            unauthOfflinePlayerCount = null
-                            startupAuthError = null
-                            startupState = StartupAuthState.Authenticated(user)
-                        },
-                        onPlayOffline = { count -> unauthOfflinePlayerCount = count },
-                        initialErrorMessage = startupAuthError,
-                        auth = auth
-                    )
+                val showcaseCount = unauthShowcasePlayerCount
+                when {
+                    offlineCount != null -> {
+                        OfflineGameTableScreen(
+                            playerCount = offlineCount,
+                            humanDisplayName = if (guestProfile.isGuestActive) guestProfile.displayName else "You",
+                            humanAvatarIndex = if (guestProfile.isGuestActive) guestProfile.avatarIndex else 0,
+                            onNavigateBack = { unauthOfflinePlayerCount = null }
+                        )
+                    }
+                    showcaseCount != null -> {
+                        GameTableShowcaseScreen(
+                            initialPlayerCount = showcaseCount,
+                            onNavigateBackToLobby = { unauthShowcasePlayerCount = null }
+                        )
+                    }
+                    guestProfile.isGuestActive -> {
+                        GuestLobbyScreen(
+                            guestProfile = guestProfile,
+                            enableSelfUpdate = enableSelfUpdate,
+                            updateUiStateFlow = updateViewModel.uiState,
+                            onUpdateGuestProfile = { newName, newAvatar ->
+                                appScope.launch {
+                                    guestProfileStore.updateGuestProfile(newName, newAvatar)
+                                }
+                            },
+                            onPrepareGoogleUpgrade = {
+                                guestProfileStore.prepareGoogleUpgrade()
+                            },
+                            onCancelPendingUpgrade = {
+                                appScope.launch {
+                                    guestProfileStore.cancelPendingGoogleUpgrade()
+                                }
+                            },
+                            onGoogleUpgradeSuccess = { user ->
+                                verifiedUid = user.uid
+                                unauthOfflinePlayerCount = null
+                                unauthShowcasePlayerCount = null
+                                startupAuthError = null
+                                startupState = StartupAuthState.Authenticated(user)
+                            },
+                            onOpenOfflineGame = { count -> unauthOfflinePlayerCount = count },
+                            onOpenShowcase = { count -> unauthShowcasePlayerCount = count },
+                            onCheckForUpdates = { updateViewModel.checkManually() },
+                            onOpenAvailableUpdate = { updateViewModel.reopenAvailableUpdateDialog() },
+                            onSaveUpdateSettings = { repo, manifestUrl ->
+                                updateViewModel.saveUpdateSettings(repo, manifestUrl)
+                            },
+                            onExitGuestMode = {
+                                appScope.launch {
+                                    guestProfileStore.deactivateGuestSession()
+                                }
+                            },
+                            auth = auth
+                        )
+                    }
+                    else -> {
+                        AuthScreen(
+                            onAuthSuccess = { user ->
+                                verifiedUid = user.uid
+                                unauthOfflinePlayerCount = null
+                                unauthShowcasePlayerCount = null
+                                startupAuthError = null
+                                startupState = StartupAuthState.Authenticated(user)
+                            },
+                            onContinueAsGuest = {
+                                appScope.launch {
+                                    guestProfileStore.activateGuestSession()
+                                }
+                            },
+                            onPlayOffline = { count -> unauthOfflinePlayerCount = count },
+                            onOpenPrivacyPolicy = { showAuthPrivacyDialog = true },
+                            initialErrorMessage = startupAuthError,
+                            auth = auth
+                        )
+                    }
                 }
             }
             is StartupAuthState.Authenticated -> {
@@ -282,6 +367,8 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
                     AuthenticatedNavHost(
                         currentUserId = uid,
                         defaultDisplayName = defaultName,
+                        guestProfileStore = guestProfileStore,
+                        enableSelfUpdate = enableSelfUpdate,
                         auth = auth,
                         updateUiStateFlow = updateViewModel.uiState,
                         onCheckForUpdates = { updateViewModel.checkManually() },
@@ -303,21 +390,27 @@ fun AppContent(auth: FirebaseAuth = Firebase.auth) {
         }
     }
 
-    UpdateDialogsOverlay(
-        updateViewModel = updateViewModel,
-        visible = !showBrandingSplash,
-        onOpenInstallPermissionSettings = {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${context.packageName}")
-                )
-                installPermissionLauncher.launch(intent)
-            } else {
-                updateViewModel.onPermissionSettingsReturned()
+    if (showAuthPrivacyDialog && startupState is StartupAuthState.Unauthenticated) {
+        PrivacyPolicyDialog(onDismiss = { showAuthPrivacyDialog = false })
+    }
+
+    if (enableSelfUpdate) {
+        UpdateDialogsOverlay(
+            updateViewModel = updateViewModel,
+            visible = !showBrandingSplash,
+            onOpenInstallPermissionSettings = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                    installPermissionLauncher.launch(intent)
+                } else {
+                    updateViewModel.onPermissionSettingsReturned()
+                }
             }
-        }
-    )
+        )
+    }
 }
 
 @Composable
@@ -420,6 +513,8 @@ private fun StartupAuthLoadingScreen() {
 private fun AuthenticatedNavHost(
     currentUserId: String,
     defaultDisplayName: String,
+    guestProfileStore: GuestProfileStore,
+    enableSelfUpdate: Boolean,
     auth: FirebaseAuth = Firebase.auth,
     updateUiStateFlow: StateFlow<UpdateUiState>,
     onCheckForUpdates: () -> Unit,
@@ -429,7 +524,11 @@ private fun AuthenticatedNavHost(
     val navController = rememberNavController()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        CredentialManager.create(context.findActivity() ?: context)
+    }
+    var offlineHumanName by rememberSaveable { mutableStateOf(defaultDisplayName) }
+    var offlineHumanAvatar by rememberSaveable { mutableIntStateOf(0) }
 
     NavHost(
         navController = navController,
@@ -463,11 +562,31 @@ private fun AuthenticatedNavHost(
                             repository = CourtPieceRepository(db),
                             networkMonitor = NetworkMonitor(app),
                             currentUserId = currentUserId,
-                            defaultDisplayName = defaultDisplayName
+                            defaultDisplayName = defaultDisplayName,
+                            guestProfileStore = guestProfileStore
                         )
                     }
                 }
             )
+
+            val hubViewModel: MultiplayerHubViewModel = viewModel(
+                key = "hub_$currentUserId",
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY])
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
+                        MultiplayerHubViewModel(
+                            currentUserId = currentUserId,
+                            quickMatchRepository = QuickMatchRepository(db),
+                            socialRepository = SocialRepository(db),
+                            rankingRepository = RankingRepository(db),
+                            networkMonitor = NetworkMonitor(app)
+                        )
+                    }
+                }
+            )
+            val adaptiveAiStore = remember(context) { AdaptiveAiStore(context) }
 
             LobbyScreen(
                 viewModel = lobbyViewModel,
@@ -477,7 +596,9 @@ private fun AuthenticatedNavHost(
                         launchSingleTop = true
                     }
                 },
-                onOpenOfflineGame = { playerCount ->
+                onOpenOfflineGame = { playerCount, name, avatar ->
+                    offlineHumanName = name
+                    offlineHumanAvatar = avatar
                     navController.navigate("offline/$playerCount") {
                         launchSingleTop = true
                     }
@@ -490,10 +611,21 @@ private fun AuthenticatedNavHost(
                 onSignOut = {
                     signOutUser(credentialManager, scope, auth)
                 },
+                onDeleteAccount = { onDone ->
+                    lobbyViewModel.deleteAccount(
+                        context = context,
+                        credentialManager = credentialManager,
+                        auth = auth,
+                        onDeleted = onDone
+                    )
+                },
+                enableSelfUpdate = enableSelfUpdate,
                 updateUiStateFlow = updateUiStateFlow,
                 onCheckForUpdates = onCheckForUpdates,
                 onOpenAvailableUpdate = onOpenAvailableUpdate,
-                onSaveUpdateSettings = onSaveUpdateSettings
+                onSaveUpdateSettings = onSaveUpdateSettings,
+                hubViewModel = hubViewModel,
+                adaptiveAiStore = adaptiveAiStore
             )
         }
 
@@ -504,7 +636,8 @@ private fun AuthenticatedNavHost(
             val playerCount = backStackEntry.arguments?.getInt("playerCount") ?: 4
             OfflineGameTableScreen(
                 playerCount = playerCount,
-                humanDisplayName = defaultDisplayName,
+                humanDisplayName = offlineHumanName,
+                humanAvatarIndex = offlineHumanAvatar,
                 onNavigateBack = {
                     navController.popBackStack(ROUTE_LOBBY, inclusive = false)
                 }

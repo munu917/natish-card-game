@@ -256,7 +256,7 @@ test("User profiles: owner create/read/update succeed; firstSignInAt immutable; 
     })
   );
 
-  // Cross-user isolation
+  // Cross-user isolation & self-delete
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).update({
@@ -264,7 +264,8 @@ test("User profiles: owner create/read/update succeed; firstSignInAt immutable; 
       updatedAt: pastDate(1000),
     })
   );
-  await assertFails(aliceDb.collection("users").doc(ALICE_UID).delete());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).delete());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).delete());
 });
 
 test("Room creation & roomCode lookup: atomic batch succeeds; unfiltered room list fails", async () => {
@@ -650,6 +651,61 @@ test("Voice chat streams: seated members read/write own stream; spoofing, invali
       updatedAt: pastDate(700),
     })
   );
+
+  // Oversized frame (>4096 chars), negative seq, or extra field rejected
+  await assertFails(
+    aliceDb.collection("rooms").doc("room_voice").collection("voiceStreams").doc(ALICE_UID).set({
+      roomId: "room_voice",
+      speakerUid: ALICE_UID,
+      micEnabled: true,
+      speaking: true,
+      audioLevel: 0.4,
+      seq: 5,
+      sampleRate: 8000,
+      frames: [{ seq: 5, data: "A".repeat(4097) }],
+      updatedAt: pastDate(600),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("rooms").doc("room_voice").collection("voiceStreams").doc(ALICE_UID).set({
+      roomId: "room_voice",
+      speakerUid: ALICE_UID,
+      micEnabled: true,
+      speaking: true,
+      audioLevel: 0.4,
+      seq: 6,
+      sampleRate: 8000,
+      frames: [{ seq: -1, data: "AAAA" }],
+      updatedAt: pastDate(600),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("rooms").doc("room_voice").collection("voiceStreams").doc(ALICE_UID).set({
+      roomId: "room_voice",
+      speakerUid: ALICE_UID,
+      micEnabled: true,
+      speaking: true,
+      audioLevel: 0.4,
+      seq: 7,
+      sampleRate: 8000,
+      frames: [{ seq: 7, data: "AAAA", extra: "bad" }],
+      updatedAt: pastDate(600),
+    })
+  );
+  // Valid full-size frame (<=4096 chars) succeeds
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc("room_voice").collection("voiceStreams").doc(ALICE_UID).set({
+      roomId: "room_voice",
+      speakerUid: ALICE_UID,
+      micEnabled: true,
+      speaking: true,
+      audioLevel: 0.4,
+      seq: 8,
+      sampleRate: 8000,
+      frames: [{ seq: 8, data: "A".repeat(2560) }],
+      updatedAt: pastDate(600),
+    })
+  );
 });
 
 test("TRUMP_REVEAL_CHECK phase: opponents report only own check key, cannot tamper scores or other UIDs", async () => {
@@ -978,4 +1034,262 @@ test("TRICK_8_PICKER_AUTO_REVEAL: leading Trick 8 with reserved Joker transition
   );
 });
 
+test("Rankings are strictly server-authoritative: clients can read but never write RP or tiers", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("rankings").doc(ALICE_UID).set({
+      rp4p: 1200,
+      tier4p: "GOLD_I",
+      rp6p: 450,
+      tier6p: "SILVER_II",
+    });
+  });
+
+  await assertSucceeds(aliceDb.collection("rankings").doc(ALICE_UID).get());
+  await assertSucceeds(bobDb.collection("rankings").doc(ALICE_UID).get());
+  await assertFails(aliceDb.collection("rankings").get());
+  await assertFails(aliceDb.collection("rankings").doc(ALICE_UID).update({ rp4p: 9999 }));
+  await assertFails(aliceDb.collection("rankings").doc(ALICE_UID).set({ rp4p: 9999 }));
+  await assertFails(aliceDb.collection("rankings").doc(ALICE_UID).delete());
+});
+
+test("Quick Match queue: uid-keyed uniqueness, 30s/45s enforcement, and heartbeat updates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(2000);
+
+  await assertSucceeds(
+    aliceDb.collection("quickMatchQueue").doc(ALICE_UID).set({
+      displayName: "Alice",
+      avatarIndex: 0,
+      playerCount: 4,
+      partyId: "",
+      partyMemberUids: [ALICE_UID],
+      status: "SEARCHING",
+      matchedRoomId: "",
+      ratingSnapshotRp: 300,
+      botFillWaitSeconds: 30,
+      reconnectGraceSeconds: 45,
+      queuedAt: ts,
+      lastHeartbeatAt: ts,
+    })
+  );
+
+  // Bob cannot overwrite or read Alice's queue doc
+  await assertFails(bobDb.collection("quickMatchQueue").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("quickMatchQueue").doc(ALICE_UID).delete());
+
+  // Unfiltered queue listing denied
+  await assertFails(aliceDb.collection("quickMatchQueue").get());
+
+  // Wrong wait/grace times rejected
+  await assertFails(
+    bobDb.collection("quickMatchQueue").doc(BOB_UID).set({
+      displayName: "Bob",
+      avatarIndex: 1,
+      playerCount: 4,
+      partyId: "",
+      partyMemberUids: [BOB_UID],
+      status: "SEARCHING",
+      matchedRoomId: "",
+      ratingSnapshotRp: 0,
+      botFillWaitSeconds: 5,
+      reconnectGraceSeconds: 45,
+      queuedAt: ts,
+      lastHeartbeatAt: ts,
+    })
+  );
+
+  // Owner can update heartbeat & cancel/delete
+  await assertSucceeds(
+    aliceDb.collection("quickMatchQueue").doc(ALICE_UID).update({
+      lastHeartbeatAt: pastDate(500),
+      status: "CANCELLED",
+    })
+  );
+  await assertSucceeds(aliceDb.collection("quickMatchQueue").doc(ALICE_UID).delete());
+});
+
+test("Public profiles, playerCodes, friendRequests, blocks, reports, and roomInvites security", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(2000);
+
+  // Public profile & immutable NT-XXXXXX code
+  await assertSucceeds(
+    aliceDb.collection("publicProfiles").doc(ALICE_UID).set({
+      playerCode: "NT-ABC234",
+      displayName: "Alice",
+      avatarIndex: 0,
+      online: true,
+      currentMode: "LOBBY",
+      lastSeenAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("playerCodes").doc("NT-ABC234").set({
+      uid: ALICE_UID,
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("publicProfiles").doc(ALICE_UID).update({
+      playerCode: "NT-XYZ999",
+      lastSeenAt: pastDate(500),
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(bobDb.collection("playerCodes").get());
+  await assertSucceeds(bobDb.collection("playerCodes").doc("NT-ABC234").get());
+
+  // Self friend request rejected
+  await assertFails(
+    aliceDb.collection("friendRequests").doc(`${ALICE_UID}_${ALICE_UID}`).set({
+      fromUid: ALICE_UID,
+      toUid: ALICE_UID,
+      fromName: "Alice",
+      fromPlayerCode: "NT-ABC234",
+      fromAvatarIndex: 0,
+      status: "PENDING",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Valid request succeeds; recipient can accept/reject
+  const reqId = `${ALICE_UID}_${BOB_UID}`;
+  await assertSucceeds(
+    aliceDb.collection("friendRequests").doc(reqId).set({
+      fromUid: ALICE_UID,
+      toUid: BOB_UID,
+      fromName: "Alice",
+      fromPlayerCode: "NT-ABC234",
+      fromAvatarIndex: 0,
+      status: "PENDING",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("friendRequests").doc(reqId).update({
+      status: "ACCEPTED",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("friendRequests").doc(reqId).update({
+      status: "ACCEPTED",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Clients cannot write friend edges directly (server-only on ACCEPT)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc(BOB_UID).set({
+      displayName: "Bob",
+    })
+  );
+
+  // Invites require friendship and no block
+  const futureExpiry = new Date(Date.now() + 5 * 60_000);
+  await assertFails(
+    aliceDb.collection("roomInvites").doc("inv_not_friends").set({
+      fromUid: ALICE_UID,
+      fromName: "Alice",
+      toUid: BOB_UID,
+      kind: "PRIVATE_ROOM",
+      targetId: "EMR429",
+      playerCount: 4,
+      status: "PENDING",
+      expiresAt: futureExpiry,
+      createdAt: ts,
+    })
+  );
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).collection("friends").doc(BOB_UID).set({
+      displayName: "Bob",
+    });
+  });
+  await assertSucceeds(
+    aliceDb.collection("roomInvites").doc("inv_ok").set({
+      fromUid: ALICE_UID,
+      fromName: "Alice",
+      toUid: BOB_UID,
+      kind: "PRIVATE_ROOM",
+      targetId: "EMR429",
+      playerCount: 4,
+      status: "PENDING",
+      expiresAt: futureExpiry,
+      createdAt: ts,
+    })
+  );
+
+  // Bob blocks Alice -> subsequent requests & invites fail
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("blocks").doc(ALICE_UID).set({
+      blockedUid: ALICE_UID,
+      displayName: "Alice",
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("roomInvites").doc("inv_blocked").set({
+      fromUid: ALICE_UID,
+      fromName: "Alice",
+      toUid: BOB_UID,
+      kind: "PRIVATE_ROOM",
+      targetId: "EMR429",
+      playerCount: 4,
+      status: "PENDING",
+      expiresAt: futureExpiry,
+      createdAt: ts,
+    })
+  );
+
+  // Reports are create-only & private
+  await assertSucceeds(
+    aliceDb.collection("reports").doc("rep_1").set({
+      reporterUid: ALICE_UID,
+      reportedUid: BOB_UID,
+      reason: "ABUSE",
+      notes: "Rude chat",
+      roomId: "room_1",
+      createdAt: ts,
+    })
+  );
+  await assertFails(aliceDb.collection("reports").doc("rep_1").get());
+  await assertFails(bobDb.collection("reports").doc("rep_1").get());
+});
+
+test("Quick Match anti-tampering: clients cannot forge ranked, single-hand, botCount, or disconnectedUids flags", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = pastDate(5000);
+
+  // Creating a private room forged as a ranked Quick Match MUST fail
+  const forgedBatch = aliceDb.batch();
+  forgedBatch.set(aliceDb.collection("rooms").doc("room_forged_qm"), {
+    ...makeRoomPayload("room_forged_qm", "FRG111", ALICE_UID, 4, ts),
+    isQuickMatch: true,
+    isSingleHandMode: true,
+  });
+  forgedBatch.set(aliceDb.collection("roomCodes").doc("FRG111"), makeRoomCodePayload("room_forged_qm", ALICE_UID, 4, ts));
+  await assertFails(forgedBatch.commit());
+
+  // Creating a legitimate private room works
+  const okBatch = aliceDb.batch();
+  okBatch.set(aliceDb.collection("rooms").doc("room_priv_ok"), makeRoomPayload("room_priv_ok", "PRV222", ALICE_UID, 4, ts));
+  okBatch.set(aliceDb.collection("roomCodes").doc("PRV222"), makeRoomCodePayload("room_priv_ok", ALICE_UID, 4, ts));
+  await assertSucceeds(okBatch.commit());
+
+  // Host cannot flip a private room into ranked Quick Match or spoof rankingsFinalized / disconnectedUids
+  await assertFails(aliceDb.collection("rooms").doc("room_priv_ok").update({ isQuickMatch: true, updatedAt: pastDate(1000) }));
+  await assertFails(aliceDb.collection("rooms").doc("room_priv_ok").update({ isSingleHandMode: true, updatedAt: pastDate(1000) }));
+  await assertFails(aliceDb.collection("rooms").doc("room_priv_ok").update({ botCount: 2, updatedAt: pastDate(1000) }));
+  await assertFails(aliceDb.collection("rooms").doc("room_priv_ok").update({ rankingsFinalized: true, updatedAt: pastDate(1000) }));
+  await assertFails(aliceDb.collection("rooms").doc("room_priv_ok").update({ disconnectedUids: [BOB_UID], updatedAt: pastDate(1000) }));
+});
 

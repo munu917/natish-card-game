@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,10 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -69,6 +68,19 @@ private val RoyalAvatarPalettes = listOf(
     AvatarPalette(Color(0xFF183D2B), Color(0xFF091A11), Color(0xFF9A6D1F), Color(0xFFD49D72), GoldHighlight, 11) // Grand Maharaja
 )
 
+private val TeamAFrameBrush = Brush.sweepGradient(
+    listOf(GoldAntique, GoldChampagne, GoldHighlight, GoldRoyal, GoldAntique)
+)
+private val TeamBFrameBrush = Brush.sweepGradient(
+    listOf(Color(0xFF6E7F91), TeamBSilver, Color(0xFFF1F5F9), TeamBSilver, Color(0xFF5E6E7E))
+)
+private val AvatarBeardColor = Color(0xFF2B1D16)
+private val AvatarQueenHairColor = Color(0xFF1F120E)
+private val AvatarVisorColor = Color(0xFF263238)
+private val AvatarHairCapColor = Color(0xFF1C1821)
+private val AvatarEyeColor = Color(0xFF1B1411)
+private val AvatarGlassReflectionColor = Color.White.copy(alpha = 0.22f)
+
 /**
  * Circular golden-framed player avatar portrait with optional pulsing turn halo
  * and trick-win celebratory shimmer.
@@ -80,18 +92,15 @@ fun FramedRoyalAvatar(
     size: Dp = 44.dp,
     isActiveTurn: Boolean = false,
     isTrickWinner: Boolean = false,
+    externalPulseAlpha: (() -> Float)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = RoyalAvatarPalettes[((avatarIndex % RoyalAvatarPalettes.size) + RoyalAvatarPalettes.size) % RoyalAvatarPalettes.size]
-    val frameColors = if (teamIndex == 0) {
-        listOf(GoldAntique, GoldChampagne, GoldHighlight, GoldRoyal, GoldAntique)
-    } else {
-        listOf(Color(0xFF6E7F91), TeamBSilver, Color(0xFFF1F5F9), TeamBSilver, Color(0xFF5E6E7E))
-    }
+    val frameBrush = if (teamIndex == 0) TeamAFrameBrush else TeamBFrameBrush
 
-    val haloAlpha = if (isActiveTurn || isTrickWinner) {
+    val internalPulseState = if ((isActiveTurn || isTrickWinner) && externalPulseAlpha == null) {
         val transition = rememberInfiniteTransition(label = "avatarHalo")
-        val pulse by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0.45f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
@@ -100,9 +109,15 @@ fun FramedRoyalAvatar(
             ),
             label = "avatarHaloAlpha"
         )
-        pulse
     } else {
-        0f
+        null
+    }
+    val readHaloAlpha: () -> Float = {
+        when {
+            externalPulseAlpha != null -> externalPulseAlpha()
+            internalPulseState != null -> internalPulseState.value
+            else -> 0f
+        }
     }
 
     Box(
@@ -111,21 +126,31 @@ fun FramedRoyalAvatar(
             .semantics { contentDescription = "Player royal avatar" },
         contentAlignment = Alignment.Center
     ) {
-        // Outer active turn / trick winner golden halo
+        // Outer active turn / trick winner golden halo (read inside draw phase)
         if (isActiveTurn || isTrickWinner) {
             val glowColor = if (isTrickWinner) GoldHighlight else GoldChampagne
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            glowColor.copy(alpha = haloAlpha * 0.7f),
-                            GoldRoyal.copy(alpha = haloAlpha * 0.3f),
-                            Color.Transparent
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val radius = this.size.minDimension * 0.68f
+                        val haloBrush = Brush.radialGradient(
+                            colors = listOf(
+                                glowColor.copy(alpha = 0.7f),
+                                GoldRoyal.copy(alpha = 0.3f),
+                                Color.Transparent
+                            ),
+                            radius = radius
                         )
-                    ),
-                    radius = this.size.minDimension * 0.68f
-                )
-            }
+                        onDrawBehind {
+                            drawCircle(
+                                brush = haloBrush,
+                                radius = radius,
+                                alpha = readHaloAlpha().coerceIn(0f, 1f)
+                            )
+                        }
+                    }
+            )
         }
 
         // Beveled Metallic Gold / Platinum Circular Frame
@@ -138,162 +163,157 @@ fun FramedRoyalAvatar(
                     spotColor = if (teamIndex == 0) GoldRoyal else TeamBSilver
                 )
                 .clip(CircleShape)
-                .background(Brush.sweepGradient(frameColors))
+                .background(frameBrush)
                 .padding((size * 0.075f).coerceAtLeast(2.dp))
                 .clip(CircleShape)
                 .background(MahoganyDeep)
                 .padding((size * 0.025f).coerceAtLeast(1.dp))
                 .clip(CircleShape)
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = this.size.width
-                val h = this.size.height
-                val cx = w / 2f
-                val cy = h / 2f
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val w = this.size.width
+                        val h = this.size.height
+                        val cx = w / 2f
+                        val cy = h / 2f
 
-                // Rich portrait backdrop
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(palette.bgTop, palette.bgBottom)
-                    )
-                )
-
-                // Subtle radial aura behind portrait bust
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(palette.accent.copy(alpha = 0.25f), Color.Transparent),
-                        center = Offset(cx, cy * 0.8f),
-                        radius = w * 0.48f
-                    ),
-                    center = Offset(cx, cy * 0.8f),
-                    radius = w * 0.48f
-                )
-
-                // Shoulders / Royal Robe
-                val robe = Path().apply {
-                    moveTo(w * 0.14f, h * 1.04f)
-                    quadraticTo(w * 0.22f, h * 0.68f, cx, h * 0.65f)
-                    quadraticTo(w * 0.78f, h * 0.68f, w * 0.86f, h * 1.04f)
-                    close()
-                }
-                drawPath(path = robe, color = palette.cloak)
-                drawPath(
-                    path = robe,
-                    color = palette.accent.copy(alpha = 0.65f),
-                    style = Stroke(width = w * 0.032f)
-                )
-
-                // Collar / Royal Medallion V-trim
-                val lapel = Path().apply {
-                    moveTo(w * 0.37f, h * 0.67f)
-                    lineTo(cx, h * 0.84f)
-                    lineTo(w * 0.63f, h * 0.67f)
-                }
-                drawPath(
-                    path = lapel,
-                    color = palette.accent,
-                    style = Stroke(width = w * 0.03f)
-                )
-
-                // Face / Head
-                drawCircle(
-                    color = palette.skin,
-                    radius = w * 0.185f,
-                    center = Offset(cx, h * 0.48f)
-                )
-
-                // Hair / Beard / Veil accent per character index
-                when (palette.motifKind % 4) {
-                    0 -> {
-                        // Royal beard & mustache
-                        val beard = Path().apply {
-                            moveTo(w * 0.34f, h * 0.50f)
-                            quadraticTo(cx, h * 0.72f, w * 0.66f, h * 0.50f)
-                            quadraticTo(cx, h * 0.63f, w * 0.34f, h * 0.50f)
-                            close()
-                        }
-                        drawPath(beard, Color(0xFF2B1D16))
-                    }
-                    1 -> {
-                        // Flowing hair silhouette for queen/empress
-                        val hair = Path().apply {
-                            moveTo(w * 0.28f, h * 0.56f)
-                            quadraticTo(w * 0.29f, h * 0.27f, cx, h * 0.26f)
-                            quadraticTo(w * 0.71f, h * 0.27f, w * 0.72f, h * 0.56f)
-                            quadraticTo(w * 0.64f, h * 0.40f, cx, h * 0.37f)
-                            quadraticTo(w * 0.36f, h * 0.40f, w * 0.28f, h * 0.56f)
-                            close()
-                        }
-                        drawPath(hair, Color(0xFF1F120E))
-                    }
-                    2 -> {
-                        // Visor / Knight brow band
-                        drawLine(
-                            color = Color(0xFF263238),
-                            start = Offset(w * 0.32f, h * 0.42f),
-                            end = Offset(w * 0.68f, h * 0.42f),
-                            strokeWidth = w * 0.055f
+                        val bgBrush = Brush.verticalGradient(
+                            colors = listOf(palette.bgTop, palette.bgBottom)
                         )
-                    }
-                    else -> {
-                        // Sleek dark hair
-                        val cap = Path().apply {
-                            moveTo(w * 0.31f, h * 0.45f)
-                            quadraticTo(cx, h * 0.24f, w * 0.69f, h * 0.45f)
+                        val auraCenter = Offset(cx, cy * 0.8f)
+                        val auraRadius = (w * 0.48f).coerceAtLeast(1f)
+                        val auraBrush = Brush.radialGradient(
+                            colors = listOf(palette.accent.copy(alpha = 0.25f), Color.Transparent),
+                            center = auraCenter,
+                            radius = auraRadius
+                        )
+                        val robe = Path().apply {
+                            moveTo(w * 0.14f, h * 1.04f)
+                            quadraticTo(w * 0.22f, h * 0.68f, cx, h * 0.65f)
+                            quadraticTo(w * 0.78f, h * 0.68f, w * 0.86f, h * 1.04f)
                             close()
                         }
-                        drawPath(cap, Color(0xFF1C1821))
+                        val robeAccentColor = palette.accent.copy(alpha = 0.65f)
+                        val robeStroke = Stroke(width = w * 0.032f)
+
+                        val lapel = Path().apply {
+                            moveTo(w * 0.37f, h * 0.67f)
+                            lineTo(cx, h * 0.84f)
+                            lineTo(w * 0.63f, h * 0.67f)
+                        }
+                        val lapelStroke = Stroke(width = w * 0.03f)
+
+                        val hairPath = when (palette.motifKind % 4) {
+                            0 -> Path().apply {
+                                moveTo(w * 0.34f, h * 0.50f)
+                                quadraticTo(cx, h * 0.72f, w * 0.66f, h * 0.50f)
+                                quadraticTo(cx, h * 0.63f, w * 0.34f, h * 0.50f)
+                                close()
+                            }
+                            1 -> Path().apply {
+                                moveTo(w * 0.28f, h * 0.56f)
+                                quadraticTo(w * 0.29f, h * 0.27f, cx, h * 0.26f)
+                                quadraticTo(w * 0.71f, h * 0.27f, w * 0.72f, h * 0.56f)
+                                quadraticTo(w * 0.64f, h * 0.40f, cx, h * 0.37f)
+                                quadraticTo(w * 0.36f, h * 0.40f, w * 0.28f, h * 0.56f)
+                                close()
+                            }
+                            2 -> null
+                            else -> Path().apply {
+                                moveTo(w * 0.31f, h * 0.45f)
+                                quadraticTo(cx, h * 0.24f, w * 0.69f, h * 0.45f)
+                                close()
+                            }
+                        }
+                        val hairColor = when (palette.motifKind % 4) {
+                            0 -> AvatarBeardColor
+                            1 -> AvatarQueenHairColor
+                            else -> AvatarHairCapColor
+                        }
+
+                        val crown = Path().apply {
+                            moveTo(w * 0.32f, h * 0.32f)
+                            lineTo(w * 0.35f, h * 0.16f)
+                            lineTo(w * 0.44f, h * 0.25f)
+                            lineTo(cx, h * 0.12f)
+                            lineTo(w * 0.56f, h * 0.25f)
+                            lineTo(w * 0.65f, h * 0.16f)
+                            lineTo(w * 0.68f, h * 0.32f)
+                            close()
+                        }
+
+                        val sparkleCenters = List(6) { i ->
+                            val angle = (i * 60.0) * PI / 180.0
+                            Offset(
+                                cx + (w * 0.38f * cos(angle)).toFloat(),
+                                cy + (h * 0.38f * sin(angle)).toFloat()
+                            )
+                        }
+                        val glassTopLeft = Offset(w * 0.08f, h * 0.06f)
+                        val glassSize = Size(w * 0.84f, h * 0.84f)
+                        val glassStroke = Stroke(width = w * 0.03f)
+
+                        onDrawBehind {
+                            drawRect(brush = bgBrush)
+                            drawCircle(brush = auraBrush, center = auraCenter, radius = auraRadius)
+
+                            drawPath(path = robe, color = palette.cloak)
+                            drawPath(path = robe, color = robeAccentColor, style = robeStroke)
+                            drawPath(path = lapel, color = palette.accent, style = lapelStroke)
+
+                            drawCircle(
+                                color = palette.skin,
+                                radius = w * 0.185f,
+                                center = Offset(cx, h * 0.48f)
+                            )
+
+                            if (hairPath != null) {
+                                drawPath(hairPath, hairColor)
+                            } else {
+                                drawLine(
+                                    color = AvatarVisorColor,
+                                    start = Offset(w * 0.32f, h * 0.42f),
+                                    end = Offset(w * 0.68f, h * 0.42f),
+                                    strokeWidth = w * 0.055f
+                                )
+                            }
+
+                            drawCircle(AvatarEyeColor, radius = w * 0.022f, center = Offset(w * 0.43f, h * 0.48f))
+                            drawCircle(AvatarEyeColor, radius = w * 0.022f, center = Offset(w * 0.57f, h * 0.48f))
+
+                            drawPath(path = crown, color = palette.accent)
+                            drawCircle(
+                                color = CrimsonVelvet,
+                                radius = w * 0.026f,
+                                center = Offset(cx, h * 0.26f)
+                            )
+
+                            if (isTrickWinner) {
+                                val sparkleAlpha = readHaloAlpha().coerceIn(0f, 1f)
+                                val sparkleColor = GoldHighlight.copy(alpha = sparkleAlpha)
+                                for (center in sparkleCenters) {
+                                    drawCircle(
+                                        color = sparkleColor,
+                                        radius = w * 0.036f,
+                                        center = center
+                                    )
+                                }
+                            }
+
+                            drawArc(
+                                color = AvatarGlassReflectionColor,
+                                startAngle = 205f,
+                                sweepAngle = 130f,
+                                useCenter = false,
+                                topLeft = glassTopLeft,
+                                size = glassSize,
+                                style = glassStroke
+                            )
+                        }
                     }
-                }
-
-                // Crisp eyes
-                val eyeColor = Color(0xFF1B1411)
-                drawCircle(eyeColor, radius = w * 0.022f, center = Offset(w * 0.43f, h * 0.48f))
-                drawCircle(eyeColor, radius = w * 0.022f, center = Offset(w * 0.57f, h * 0.48f))
-
-                // Royal Crown / Diadem / Crest atop head
-                val crown = Path().apply {
-                    moveTo(w * 0.32f, h * 0.32f)
-                    lineTo(w * 0.35f, h * 0.16f)
-                    lineTo(w * 0.44f, h * 0.25f)
-                    lineTo(cx, h * 0.12f)
-                    lineTo(w * 0.56f, h * 0.25f)
-                    lineTo(w * 0.65f, h * 0.16f)
-                    lineTo(w * 0.68f, h * 0.32f)
-                    close()
-                }
-                drawPath(path = crown, color = palette.accent)
-                drawCircle(
-                    color = CrimsonVelvet,
-                    radius = w * 0.026f,
-                    center = Offset(cx, h * 0.26f)
-                )
-
-                // Celebratory star sparkles if trick winner
-                if (isTrickWinner) {
-                    for (i in 0 until 6) {
-                        val angle = (i * 60.0) * PI / 180.0
-                        val sx = cx + (w * 0.38f * cos(angle)).toFloat()
-                        val sy = cy + (h * 0.38f * sin(angle)).toFloat()
-                        drawCircle(
-                            color = GoldHighlight.copy(alpha = haloAlpha),
-                            radius = w * 0.036f,
-                            center = Offset(sx, sy)
-                        )
-                    }
-                }
-
-                // Subtle glossy glass reflection on upper rim
-                drawArc(
-                    color = Color.White.copy(alpha = 0.22f),
-                    startAngle = 205f,
-                    sweepAngle = 130f,
-                    useCenter = false,
-                    topLeft = Offset(w * 0.08f, h * 0.06f),
-                    size = Size(w * 0.84f, h * 0.84f),
-                    style = Stroke(width = w * 0.03f)
-                )
-            }
+            )
         }
     }
 }

@@ -610,4 +610,38 @@ class AppUpdateViewModelTest {
         assertFalse(viewModel.uiState.value.isDownloading)
         assertNull(viewModel.uiState.value.errorMessage)
     }
+
+    @Test
+    fun disabledSelfUpdateSkipsLaunchAndManualChecks() = runTest(testDispatcher) {
+        val transport = RecordingUpdateTransport {
+            HttpTextResponse(200, v14ManifestJson)
+        }
+        val repo = AppUpdateRepository(
+            transport = transport,
+            apkVerifier = PassingApkVerifier(),
+            updatesCacheDir = tempFolder.newFolder("disabled_self_update"),
+            installedVersion = installedV13,
+            ioDispatcher = testDispatcher
+        )
+
+        val viewModel = AppUpdateViewModel(
+            repository = repo,
+            settingsStore = FakeSettingsSource(),
+            installedVersion = installedV13,
+            canRequestPackageInstalls = { true },
+            connectivityFlow = MutableStateFlow(true),
+            isNetworkConnected = { true },
+            ioDispatcher = testDispatcher,
+            enableSelfUpdate = false
+        )
+
+        viewModel.checkOnLaunchIfNeeded()
+        viewModel.checkManually()
+        advanceUntilIdle()
+
+        assertEquals(0, transport.textRequestCount)
+        assertFalse(viewModel.uiState.value.showUpdateDialog)
+        assertFalse(viewModel.uiState.value.isChecking)
+        assertNull(viewModel.uiState.value.availableManifest)
+    }
 }

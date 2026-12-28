@@ -204,7 +204,10 @@ internal fun PlayableBottomHandTray(
 
                         val dragOffsetX = remember(card.id) { Animatable(0f) }
                         val dragOffsetY = remember(card.id) { Animatable(0f) }
+                        val rawDragX = remember(card.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+                        val rawDragY = remember(card.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
                         val shakeOffsetX = remember(card.id) { Animatable(0f) }
+                        val velocityTracker = remember(card.id) { VelocityTracker() }
                         var isDragging by remember(card.id) { mutableStateOf(false) }
                         var isPressed by remember(card.id) { mutableStateOf(false) }
                         var isHovered by remember(card.id) { mutableStateOf(false) }
@@ -231,9 +234,14 @@ internal fun PlayableBottomHandTray(
                         val isSelected = card.id == latestSelectedCardId
                         val isIllegalCard = card.id in illegalCardIds
                         val isHiddenForFlight = card.id == latestHiddenFlyingCardId
-                        val isDragReady = isDragging && dragOffsetY.value <= -playThresholdPx && !isIllegalCard
-                        val effectiveFanRotation = if (isDragging) 0f else (fanAngle * dealProgress.value)
-                        val dealSlideYPx = (1f - dealProgress.value) * with(density) { 26.dp.toPx() }
+                        val isDragReady by remember(card.id, isIllegalCard, playThresholdPx) {
+                            androidx.compose.runtime.derivedStateOf {
+                                isDragging && (rawDragY.floatValue + dragOffsetY.value) <= -playThresholdPx && !isIllegalCard
+                            }
+                        }
+                        val dealSlideFactorPx = with(density) { 26.dp.toPx() }
+                        val archDropPx = with(density) { archDropDp.toPx() }
+                        var lastReportedCenter by remember(card.id) { mutableStateOf<Offset?>(null) }
 
                         Box(
                             modifier = Modifier
@@ -245,28 +253,33 @@ internal fun PlayableBottomHandTray(
                                         else -> idx.toFloat() * 0.05f
                                     }
                                 )
-                                .offset(y = archDropDp)
-                                .offset {
-                                    IntOffset(
-                                        x = (dragOffsetX.value + shakeOffsetX.value).roundToInt(),
-                                        y = (dragOffsetY.value + dealSlideYPx).roundToInt()
-                                    )
-                                }
                                 .graphicsLayer {
-                                    alpha = if (isHiddenForFlight) 0f else dealProgress.value
+                                    val dealVal = dealProgress.value
+                                    val dealSlideYPx = (1f - dealVal) * dealSlideFactorPx
+                                    translationX = rawDragX.floatValue + dragOffsetX.value + shakeOffsetX.value
+                                    translationY = archDropPx + rawDragY.floatValue + dragOffsetY.value + dealSlideYPx
+                                    alpha = if (isHiddenForFlight) 0f else dealVal
                                 }
                                 .onGloballyPositioned { coords ->
                                     val pos = coords.positionInRoot()
-                                    onReportCardLayout(
-                                        card.id,
-                                        CardLayoutSnapshot(
-                                            centerInRoot = pos + Offset(coords.size.width / 2f, coords.size.height / 2f),
-                                            widthPx = coords.size.width.toFloat(),
-                                            heightPx = coords.size.height.toFloat(),
-                                            widthDp = cardW,
-                                            heightDp = cardH
+                                    val center = pos + Offset(coords.size.width / 2f, coords.size.height / 2f)
+                                    val prev = lastReportedCenter
+                                    if (prev == null ||
+                                        abs(prev.x - center.x) > 0.5f ||
+                                        abs(prev.y - center.y) > 0.5f
+                                    ) {
+                                        lastReportedCenter = center
+                                        onReportCardLayout(
+                                            card.id,
+                                            CardLayoutSnapshot(
+                                                centerInRoot = center,
+                                                widthPx = coords.size.width.toFloat(),
+                                                heightPx = coords.size.height.toFloat(),
+                                                widthDp = cardW,
+                                                heightDp = cardH
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                                 .semantics(mergeDescendants = true) {
                                     role = Role.Button
@@ -298,7 +311,7 @@ internal fun PlayableBottomHandTray(
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         if (latestHiddenFlyingCardId == card.id) return@awaitEachGesture
                                         isPressed = true
-                                        val velocityTracker = VelocityTracker()
+                                        velocityTracker.resetTracking()
                                         velocityTracker.addPosition(down.uptimeMillis, down.position)
 
                                         var totalDx = 0f
@@ -314,8 +327,8 @@ internal fun PlayableBottomHandTray(
                                                 if (change == null || !change.pressed) {
                                                     if (dragMode == 1) {
                                                         val velocityY = velocityTracker.calculateVelocity().y
-                                                        val currentDy = dragOffsetY.value
-                                                        val currentDx = dragOffsetX.value
+                                                        val currentDy = rawDragY.floatValue + dragOffsetY.value
+                                                        val currentDx = rawDragX.floatValue + dragOffsetX.value
                                                         val crossedDistance = currentDy <= -playThresholdPx
                                                         val isUpwardFlick = velocityY <= -flickVelocityThresholdPx &&
                                                             currentDy <= -(playThresholdPx * 0.35f)
@@ -327,6 +340,8 @@ internal fun PlayableBottomHandTray(
                                                                 Offset(currentDx, currentDy),
                                                                 0f
                                                             )
+                                                            rawDragX.floatValue = 0f
+                                                            rawDragY.floatValue = 0f
                                                             if (triggeredPlay) {
                                                                 coroutineScope.launch {
                                                                     dragOffsetX.snapTo(0f)
@@ -334,12 +349,14 @@ internal fun PlayableBottomHandTray(
                                                                 }
                                                             } else {
                                                                 coroutineScope.launch {
+                                                                    dragOffsetX.snapTo(currentDx)
                                                                     dragOffsetX.animateTo(
                                                                         0f,
                                                                         spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)
                                                                     )
                                                                 }
                                                                 coroutineScope.launch {
+                                                                    dragOffsetY.snapTo(currentDy)
                                                                     dragOffsetY.animateTo(
                                                                         0f,
                                                                         spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)
@@ -347,13 +364,17 @@ internal fun PlayableBottomHandTray(
                                                                 }
                                                             }
                                                         } else {
+                                                            rawDragX.floatValue = 0f
+                                                            rawDragY.floatValue = 0f
                                                             coroutineScope.launch {
+                                                                dragOffsetX.snapTo(currentDx)
                                                                 dragOffsetX.animateTo(
                                                                     0f,
                                                                     spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
                                                                 )
                                                             }
                                                             coroutineScope.launch {
+                                                                dragOffsetY.snapTo(currentDy)
                                                                 dragOffsetY.animateTo(
                                                                     0f,
                                                                     spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
@@ -369,7 +390,7 @@ internal fun PlayableBottomHandTray(
                                                         if (isDoubleTap) {
                                                             lastTapTimeMs = 0L
                                                             lastTapCardId = null
-                                                            latestOnAttemptPlayCard(card, Offset.Zero, effectiveFanRotation)
+                                                            latestOnAttemptPlayCard(card, Offset.Zero, fanAngle)
                                                         } else {
                                                             lastTapCardId = card.id
                                                             lastTapTimeMs = now
@@ -397,11 +418,8 @@ internal fun PlayableBottomHandTray(
                                                             isDragging = true
                                                             change.consume()
                                                             latestOnEnsureSelected(card.id)
-                                                            val clampedY = totalDy.coerceAtMost(0f)
-                                                            coroutineScope.launch {
-                                                                dragOffsetY.snapTo(clampedY)
-                                                                dragOffsetX.snapTo((totalDx * 0.22f).coerceIn(-60f, 60f))
-                                                            }
+                                                            rawDragY.floatValue = totalDy.coerceAtMost(0f)
+                                                            rawDragX.floatValue = (totalDx * 0.22f).coerceIn(-60f, 60f)
                                                         } else {
                                                             dragMode = -1
                                                             break
@@ -409,26 +427,28 @@ internal fun PlayableBottomHandTray(
                                                     }
                                                 } else if (dragMode == 1) {
                                                     change.consume()
-                                                    val nextY = (dragOffsetY.value + delta.y).coerceAtMost(18f)
-                                                    val nextX = (dragOffsetX.value + delta.x * 0.22f).coerceIn(-60f, 60f)
-                                                    coroutineScope.launch {
-                                                        dragOffsetY.snapTo(nextY)
-                                                        dragOffsetX.snapTo(nextX)
-                                                    }
+                                                    rawDragY.floatValue = (rawDragY.floatValue + delta.y).coerceAtMost(18f)
+                                                    rawDragX.floatValue = (rawDragX.floatValue + delta.x * 0.22f).coerceIn(-60f, 60f)
                                                 }
                                             }
                                         } finally {
                                             isPressed = false
                                             if (isDragging) {
                                                 isDragging = false
-                                                if (dragOffsetY.value != 0f || dragOffsetX.value != 0f) {
+                                                val currentDx = rawDragX.floatValue + dragOffsetX.value
+                                                val currentDy = rawDragY.floatValue + dragOffsetY.value
+                                                rawDragX.floatValue = 0f
+                                                rawDragY.floatValue = 0f
+                                                if (currentDy != 0f || currentDx != 0f) {
                                                     coroutineScope.launch {
+                                                        dragOffsetX.snapTo(currentDx)
                                                         dragOffsetX.animateTo(
                                                             0f,
                                                             spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
                                                         )
                                                     }
                                                     coroutineScope.launch {
+                                                        dragOffsetY.snapTo(currentDy)
                                                         dragOffsetY.animateTo(
                                                             0f,
                                                             spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
@@ -447,7 +467,7 @@ internal fun PlayableBottomHandTray(
                                 height = cardH,
                                 selected = isSelected || isDragging,
                                 liftAmount = (-15).dp,
-                                fanRotation = effectiveFanRotation,
+                                fanRotation = if (isDragging) 0f else fanAngle,
                                 isHovered = isHovered,
                                 isPressed = isPressed,
                                 isDragReadyToPlay = isDragReady,

@@ -79,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -456,18 +457,23 @@ fun GameTableScreen(
 fun OfflineGameTableScreen(
     playerCount: Int,
     humanDisplayName: String = "You",
+    humanAvatarIndex: Int = 0,
     onNavigateBack: () -> Unit
 ) {
     GameplaySystemUiEffect(active = true)
 
     val safeCount = if (playerCount == 6) 6 else 4
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val aiStore = remember(context) { com.example.game.AdaptiveAiStore(context) }
     val offlineViewModel: OfflineGameViewModel = viewModel(
-        key = "offline_${safeCount}_$humanDisplayName",
+        key = "offline_${safeCount}_${humanDisplayName}_$humanAvatarIndex",
         factory = viewModelFactory {
             initializer {
                 OfflineGameViewModel(
                     initialPlayerCount = safeCount,
-                    humanDisplayName = humanDisplayName
+                    humanDisplayName = humanDisplayName,
+                    humanAvatarIndex = humanAvatarIndex,
+                    adaptiveAiStore = aiStore
                 )
             }
         }
@@ -1136,11 +1142,9 @@ private fun PlayableCourtPieceTableContent(
                 extraScale = currentScale,
                 fanRotation = currentRotation,
                 modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            x = topLeftInOverlay.x.roundToInt(),
-                            y = topLeftInOverlay.y.roundToInt()
-                        )
+                    .graphicsLayer {
+                        translationX = topLeftInOverlay.x
+                        translationY = topLeftInOverlay.y
                     }
                     .zIndex(20f)
             )

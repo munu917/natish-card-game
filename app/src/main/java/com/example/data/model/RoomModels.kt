@@ -35,17 +35,23 @@ data class RoomSeat(
     val seatIndex: Int = 0,
     val teamIndex: Int = 0,
     val ready: Boolean = false,
-    val handCount: Int = 0
+    val handCount: Int = 0,
+    val isBot: Boolean = false,
+    val aiDifficulty: String = ""
 ) {
-    fun toMap(): Map<String, Any> = mapOf(
-        "uid" to uid,
-        "displayName" to displayName,
-        "avatarIndex" to avatarIndex,
-        "seatIndex" to seatIndex,
-        "teamIndex" to teamIndex,
-        "ready" to ready,
-        "handCount" to handCount
-    )
+    fun toMap(): Map<String, Any> = buildMap {
+        put("uid", uid)
+        put("displayName", displayName)
+        put("avatarIndex", avatarIndex)
+        put("seatIndex", seatIndex)
+        put("teamIndex", teamIndex)
+        put("ready", ready)
+        put("handCount", handCount)
+        if (isBot) {
+            put("isBot", true)
+            if (aiDifficulty.isNotBlank()) put("aiDifficulty", aiDifficulty)
+        }
+    }
 }
 
 @Keep
@@ -102,6 +108,15 @@ data class GameRoom(
     val lastHandOutcome: String = "",
     val lastHandMessage: String = "",
     val statusMessage: String = "",
+    val isQuickMatch: Boolean = false,
+    val isSingleHandMode: Boolean = false,
+    val botCount: Int = 0,
+    val personalTricksByUid: Map<String, Int> = emptyMap(),
+    val personalHighestBidByUid: Map<String, String> = emptyMap(),
+    val midHandRaised: Boolean = false,
+    val disqualifierUid: String = "",
+    val disconnectedUids: List<String> = emptyList(),
+    val rankingsFinalized: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

@@ -842,7 +842,21 @@ fun HandFinishedModal(
 ) {
     val summary = gameState.lastHandSummary
     val isMatchOver = gameState.phase == GamePhase.MATCH_OVER
-    val winTeamLabel = if (gameState.winningTeam == 0) "TEAM A WINS MATCH" else "TEAM B WINS MATCH"
+    val isSingleHand = gameState.isSingleHandMode
+    val winningTeamName = if (gameState.winningTeam == 0) "Team A" else if (gameState.winningTeam == 1) "Team B" else ""
+    val winTeamLabel = if (isSingleHand) {
+        when (summary?.outcome) {
+            HandOutcome.DISQUALIFIED_FINAL_JOKER -> "Quick Match Voided: Final Joker DQ"
+            HandOutcome.DISQUALIFIED_TRUMP_REVEAL -> "Quick Match Voided: Trump DQ"
+            HandOutcome.BID_SUCCEEDED -> if (winningTeamName.isNotEmpty()) "$winningTeamName Wins • Bid Succeeded" else "Quick Match: Bid Succeeded"
+            HandOutcome.BID_FAILED, HandOutcome.BID_FAILED_EARLY -> if (winningTeamName.isNotEmpty()) "$winningTeamName Wins • Bid Failed" else "Quick Match: Bid Failed"
+            else -> "Quick Match Complete"
+        }
+    } else if (gameState.winningTeam == 0) {
+        "TEAM A WINS MATCH"
+    } else {
+        "TEAM B WINS MATCH"
+    }
 
     val titleText = when {
         isMatchOver -> winTeamLabel
@@ -922,27 +936,62 @@ fun HandFinishedModal(
                             )
                         }
                         HorizontalDivider(color = GoldRoyal.copy(alpha = 0.25f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text("Normal Penalties (/ 52)", style = MaterialTheme.typography.labelSmall, color = MutedSage)
-                                Text(
-                                    text = "Team A: ${gameState.normalPenaltyA}   |   Team B: ${gameState.normalPenaltyB}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = CreamText,
-                                    fontWeight = FontWeight.Bold
-                                )
+                        if (isSingleHand) {
+                            Text(
+                                text = "One-Hand Ranked • Team result decides RP sign; individual play adjusts magnitude",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedSage
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                gameState.seats.sortedBy { it.seatIndex }.forEach { seat ->
+                                    val tricks = gameState.personalTricksWon[seat.seatIndex] ?: 0
+                                    val roleLabel = when {
+                                        seat.seatIndex == gameState.bidderSeatIndex -> "Bidder"
+                                        gameState.isNareshCourt && seat.teamIndex == (gameState.bidderSeatIndex % 2) -> "Observer"
+                                        seat.teamIndex == (gameState.bidderSeatIndex % 2) -> "Partner"
+                                        else -> "Defender"
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "${seat.displayName} ($roleLabel)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (seat.seatIndex == gameState.disqualifierSeatIndex) StatusOffline else CreamText
+                                        )
+                                        Text(
+                                            text = "$tricks trick${if (tricks == 1) "" else "s"}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = GoldChampagne,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text("Court Penalties", style = MaterialTheme.typography.labelSmall, color = MutedSage)
-                                Text(
-                                    text = "Team A: ${gameState.courtPenaltyA}   |   Team B: ${gameState.courtPenaltyB}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = GoldChampagne,
-                                    fontWeight = FontWeight.Bold
-                                )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text("Normal Penalties (/ 52)", style = MaterialTheme.typography.labelSmall, color = MutedSage)
+                                    Text(
+                                        text = "Team A: ${gameState.normalPenaltyA}   |   Team B: ${gameState.normalPenaltyB}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = CreamText,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("Court Penalties", style = MaterialTheme.typography.labelSmall, color = MutedSage)
+                                    Text(
+                                        text = "Team A: ${gameState.courtPenaltyA}   |   Team B: ${gameState.courtPenaltyB}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = GoldChampagne,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -952,77 +1001,95 @@ fun HandFinishedModal(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = onReturnToLobby,
-                        enabled = !isActionLoading,
-                        border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.65f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = EmeraldCardSurface.copy(alpha = 0.65f),
-                            contentColor = CreamText
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("hand_summary_lobby_button")
-                    ) {
-                        Text("Lobby", fontWeight = FontWeight.SemiBold)
-                    }
-
-                    if (canControlMatch) {
-                        if (isMatchOver) {
-                            Button(
-                                onClick = onNewMatch,
-                                enabled = !isActionLoading,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = GoldRoyal,
-                                    contentColor = EmeraldAbyss
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1.4f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("new_match_button")
-                            ) {
-                                Icon(Icons.Filled.Refresh, contentDescription = "New match", modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Play New Match", fontWeight = FontWeight.ExtraBold)
-                            }
-                        } else {
-                            Button(
-                                onClick = onNextHand,
-                                enabled = !isActionLoading,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = GoldRoyal,
-                                    contentColor = EmeraldAbyss
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1.4f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("next_hand_button")
-                            ) {
-                                Icon(Icons.Filled.PlayArrow, contentDescription = "Next hand", modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Deal Next Hand", fontWeight = FontWeight.ExtraBold)
-                            }
+                    if (isSingleHand) {
+                        Button(
+                            onClick = onReturnToLobby,
+                            enabled = !isActionLoading,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = GoldRoyal,
+                                contentColor = EmeraldAbyss
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("hand_summary_lobby_button")
+                        ) {
+                            Text("Return to Lobby", fontWeight = FontWeight.ExtraBold)
                         }
                     } else {
-                        Surface(
+                        OutlinedButton(
+                            onClick = onReturnToLobby,
+                            enabled = !isActionLoading,
+                            border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = EmeraldCardSurface.copy(alpha = 0.65f),
+                                contentColor = CreamText
+                            ),
                             shape = RoundedCornerShape(12.dp),
-                            color = EmeraldCardSurface,
-                            border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.5f)),
                             modifier = Modifier
-                                .weight(1.4f)
+                                .weight(1f)
                                 .heightIn(min = 48.dp)
+                                .testTag("hand_summary_lobby_button")
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
-                                Text(
-                                    text = if (isMatchOver) "Waiting for host..." else "Host deals next hand...",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = GoldChampagne,
-                                    textAlign = TextAlign.Center
-                                )
+                            Text("Lobby", fontWeight = FontWeight.SemiBold)
+                        }
+
+                        if (canControlMatch) {
+                            if (isMatchOver) {
+                                Button(
+                                    onClick = onNewMatch,
+                                    enabled = !isActionLoading,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = GoldRoyal,
+                                        contentColor = EmeraldAbyss
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1.4f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("new_match_button")
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = "New match", modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Play New Match", fontWeight = FontWeight.ExtraBold)
+                                }
+                            } else {
+                                Button(
+                                    onClick = onNextHand,
+                                    enabled = !isActionLoading,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = GoldRoyal,
+                                        contentColor = EmeraldAbyss
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1.4f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("next_hand_button")
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = "Next hand", modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Deal Next Hand", fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = EmeraldCardSurface,
+                                border = BorderStroke(1.dp, GoldRoyal.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                    Text(
+                                        text = if (isMatchOver) "Waiting for host..." else "Host deals next hand...",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = GoldChampagne,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                         }
                     }
@@ -1073,7 +1140,11 @@ fun DualScoreboardDialog(
                     )
                 }
                 Text(
-                    text = "Lower penalty is better. Reaching 52+ Normal Penalties loses the match. Court & Naresh Court penalties track separately.",
+                    text = if (gameState.isSingleHandMode) {
+                        "One-Hand Ranked Quick Match. Individual RP is calculated from bid difficulty, contract outcome, and tricks won — no 52-point penalty format."
+                    } else {
+                        "Lower penalty is better. Reaching 52+ Normal Penalties loses the match. Court & Naresh Court penalties track separately."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MutedSage
                 )
